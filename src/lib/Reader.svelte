@@ -2,7 +2,7 @@
   import { t } from './i18n.js';
   import Icon from './Icon.svelte';
   import { showContextMenu } from './contextMenu.js';
-  import { getMessage, writeClipboard, setSenderTrusted, saveAttachment, messageCalendarInvite, translateMessage, mailViewLoad, mailViewVisible, mailViewBounds, mailViewZoom, mailLinkHover } from './api.js';
+  import { getMessage, writeClipboard, setSenderTrusted, saveAttachment, openSavedAttachment, revealSavedAttachment, messageCalendarInvite, translateMessage, mailViewLoad, mailViewVisible, mailViewBounds, mailViewZoom, mailLinkHover } from './api.js';
   import { covered } from './covers.js';
   import { translateRequest, TARGET_LANGUAGES } from './translate.js';
   import Select from './Select.svelte';
@@ -54,6 +54,7 @@
     hoveredLink = '';
     saved = {};
     saveError = '';
+    openError = '';
     translation = null;
     invite = null;
     inviteRequest++;
@@ -182,19 +183,40 @@
 
   let saved = $state({});
   let saveError = $state('');
+  let openError = $state('');
 
   const size = (bytes) =>
     bytes < 1024 ? `${bytes} ${$t("Б")}` : bytes < 1048576 ? `${(bytes / 1024).toFixed(0)} ${$t("КБ")}` : `${(bytes / 1048576).toFixed(1)} ${$t("МБ")}`;
 
   async function save(index) {
     saveError = '';
+    openError = '';
+    const previous = saved[index];
     saved = { ...saved, [index]: 'saving' };
     try {
       const ok = await saveAttachment(msg.id, index);
-      saved = { ...saved, [index]: ok ? 'done' : undefined };
+      saved = { ...saved, [index]: ok ? 'done' : previous };
     } catch (e) {
-      saved = { ...saved, [index]: undefined };
+      saved = { ...saved, [index]: previous };
       saveError = String(e);
+    }
+  }
+
+  async function openFile(index) {
+    openError = '';
+    try {
+      await openSavedAttachment(msg.id, index);
+    } catch (e) {
+      openError = String(e);
+    }
+  }
+
+  async function revealFile(index) {
+    openError = '';
+    try {
+      await revealSavedAttachment(msg.id, index);
+    } catch (e) {
+      openError = String(e);
     }
   }
 
@@ -344,14 +366,26 @@
             <Icon name={a.dangerous ? 'alert' : 'paperclip'} size={14} />
             <span class="fname">{a.name}</span>
             <span class="fsize">{size(a.size)}</span>
-            <button onkeydown={(event) => { if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) attachmentMenu(event, a); }} class="save" class:spinning={saved[a.index] === 'saving'} disabled={saved[a.index] === 'saving'} onclick={() => save(a.index)} title={saved[a.index] === 'saving' ? $t("Сохраняю…") : $t("Сохранить")}>
-              {#if saved[a.index] === 'done'}✓{:else if saved[a.index] === 'saving'}<Icon name="refresh" size={14} />{:else}<Icon name="download" size={14} />{/if}
+            {#if saved[a.index] === 'done'}
+              <span class="saved" title={$t("Сохранено")}><Icon name="check" size={13} /></span>
+              <button class="open" onclick={() => openFile(a.index)} title={a.dangerous ? $t("Исполняемый файл — запускайте, только если доверяете отправителю") : $t("Открыть файл")}>
+                <Icon name="file" size={13} />{$t("Открыть файл")}
+              </button>
+              <button class="open" onclick={() => revealFile(a.index)} title={$t("Открыть каталог")}>
+                <Icon name="folder" size={13} />{$t("Открыть каталог")}
+              </button>
+            {/if}
+            <button onkeydown={(event) => { if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) attachmentMenu(event, a); }} class="save" class:spinning={saved[a.index] === 'saving'} disabled={saved[a.index] === 'saving'} onclick={() => save(a.index)} title={saved[a.index] === 'saving' ? $t("Сохраняю…") : saved[a.index] === 'done' ? $t("Скачать ещё раз") : $t("Сохранить")}>
+              {#if saved[a.index] === 'saving'}<Icon name="refresh" size={14} />{:else}<Icon name="download" size={14} />{/if}
             </button>
           </div>
         {/each}
       </div>
       {#if saveError}
         <div class="banner danger"><Icon name="alert" size={15} /><span class="text">{$t("Не удалось сохранить вложение:")} {saveError}</span></div>
+      {/if}
+      {#if openError}
+        <div class="banner danger"><Icon name="alert" size={15} /><span class="text">{$t("Не удалось открыть вложение:")} {openError}</span></div>
       {/if}
     {/if}
 
@@ -517,11 +551,12 @@
   }
   .file {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
-    gap: 8px;
+    gap: 6px 8px;
     max-width: 100%;
-    height: 32px;
-    padding: 0 4px 0 12px;
+    min-height: 32px;
+    padding: 3px 4px 3px 12px;
     border-radius: 16px;
     background: rgba(var(--ink), 0.08);
     font-size: 13px;
@@ -539,6 +574,26 @@
   .fsize {
     flex: none;
     color: var(--muted);
+  }
+  .saved {
+    flex: none;
+    display: flex;
+    color: var(--ok);
+  }
+  .open {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    height: 24px;
+    padding: 0 9px;
+    border-radius: 12px;
+    background: rgba(var(--ink), 0.12);
+    font-size: 12px;
+    white-space: nowrap;
+  }
+  .open:hover {
+    background: rgba(var(--ink), 0.22);
   }
   .save {
     flex: none;

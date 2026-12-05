@@ -1,3 +1,7 @@
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::Mutex;
+
 use serde::Serialize;
 use tauri::{Manager, State};
 
@@ -14,6 +18,23 @@ const STANDARD: [Folder; 4] = [Folder::Inbox, Folder::Sent, Folder::Drafts, Fold
 const STARRED: (&str, &str) = ("starred", "Важные");
 
 const MAX_PAGE: usize = 500;
+
+/// Куда сохранили вложения за время работы. Команды открытия принимают только id письма
+/// и номер вложения: открыть произвольный путь из интерфейса нельзя.
+#[derive(Default)]
+pub struct SavedAttachments(Mutex<HashMap<(u32, usize), PathBuf>>);
+
+impl SavedAttachments {
+    fn remember(&self, id: u32, index: usize, path: PathBuf) {
+        if let Ok(mut saved) = self.0.lock() {
+            saved.insert((id, index), path);
+        }
+    }
+
+    fn path(&self, id: u32, index: usize) -> Option<PathBuf> {
+        self.0.lock().ok()?.get(&(id, index)).cloned()
+    }
+}
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -547,7 +568,14 @@ fn deceptive_warnings(found: Vec<links::Deceptive>) -> Vec<String> {
 /// Сохраняет вложение: берёт его из кэша письма (или с сервера, если кэша нет),
 /// путь выбирают в системном диалоге. Возвращает false, если диалог закрыли без выбора.
 #[tauri::command]
-pub async fn save_attachment(app: tauri::AppHandle, store: State<'_, Store>, imap: State<'_, Imap>, id: u32, index: usize) -> Result<bool, String> {
+pub async fn save_attachment(
+    app: tauri::AppHandle,
+    store: State<'_, Store>,
+    imap: State<'_, Imap>,
+    saved: State<'_, SavedAttachments>,
+    id: u32,
+    index: usize,
+) -> Result<bool, String> {
     use tauri_plugin_dialog::DialogExt;
 
     let (account, folder, uid) = store.location(id).ok_or("no such message")?;
@@ -571,7 +599,28 @@ pub async fn save_attachment(app: tauri::AppHandle, store: State<'_, Store>, ima
     };
     let path = target.into_path().map_err(|e| e.to_string())?;
     crate::attachments::write_private(&path, part.contents(), true).map_err(|e| format!("{}: {e}", path.display()))?;
+    saved.remember(id, index, path);
     Ok(true)
+}
+
+/// Открывает сохранённое вложение программой по умолчанию.
+#[tauri::command]
+pub fn open_saved_attachment(saved: State<'_, SavedAttachments>, id: u32, index: usize) -> Result<(), String> {
+    let path = saved.path(id, index).ok_or("сначала сохраните вложение")?;
+    if !path.is_file() {
+        return Err(format!("{}: файл не найден — скачайте вложение заново", path.display()));
+    }
+    crate::attachments::open_externally(&path).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// Открывает каталог с сохранённым вложением (в Dolphin — сразу выделив файл).
+#[tauri::command]
+pub fn reveal_saved_attachment(saved: State<'_, SavedAttachments>, id: u32, index: usize) -> Result<(), String> {
+    let path = saved.path(id, index).ok_or("сначала сохраните вложение")?;
+    if !path.is_file() {
+        return Err(format!("{}: файл не найден — скачайте вложение заново", path.display()));
+    }
+    crate::attachments::reveal_in_folder(&path).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 /// Приглашение на встречу из вложенного `text/calendar`. Исходник берём из кэша, а если
@@ -812,6 +861,16 @@ mod tests {
         assert!(!policy("x@пример.рф", Auth::Pass, false).can_trust, "домен с омоглифами не доверяем");
         assert!(!policy("other@github.com", Auth::Pass, false).remote_shown, "чужой адрес — по кнопке");
         assert!(policy("other@github.com", Auth::Unknown, true).remote_shown, "кнопка «Показать» работает всегда");
+    }
+
+    #[test]
+    fn only_attachments_saved_in_this_session_can_be_opened() {
+        let saved = SavedAttachments::default();
+        assert!(saved.path(7, 0).is_none());
+        saved.remember(7, 0, PathBuf::from("/tmp/report.pdf"));
+        assert_eq!(saved.path(7, 0), Some(PathBuf::from("/tmp/report.pdf")));
+        assert!(saved.path(7, 1).is_none(), "другое вложение не открывается по чужому пути");
+        assert!(saved.path(8, 0).is_none(), "путь привязан к письму");
     }
 
     #[test]

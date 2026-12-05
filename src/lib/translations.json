@@ -615,6 +615,26 @@
     "en": "Could not save the attachment:",
     "sr": "Nije moguće sačuvati prilog:"
   },
+  "Не удалось открыть вложение:": {
+    "en": "Could not open the attachment:",
+    "sr": "Nije moguće otvoriti prilog:"
+  },
+  "Открыть файл": {
+    "en": "Open file",
+    "sr": "Otvori datoteku"
+  },
+  "Открыть каталог": {
+    "en": "Open folder",
+    "sr": "Otvori fasciklu"
+  },
+  "Сохранено": {
+    "en": "Saved",
+    "sr": "Sačuvano"
+  },
+  "Скачать ещё раз": {
+    "en": "Download again",
+    "sr": "Preuzmi ponovo"
+  },
   "Выберите письмо": {
     "en": "Select a message",
     "sr": "Izaberite poruku"

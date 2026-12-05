@@ -31,6 +31,8 @@
     "allow-get-appearance",
     "allow-set-zoom",
     "allow-save-attachment",
+    "allow-open-saved-attachment",
+    "allow-reveal-saved-attachment",
     "allow-open-link",
     "allow-sync-status",
     "allow-check-mail",

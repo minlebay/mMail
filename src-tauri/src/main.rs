@@ -45,6 +45,7 @@ fn main() {
     }
     tauri::Builder::default()
         .manage(store::Store::default())
+        .manage(commands::SavedAttachments::default())
         .manage(imap::Imap::default())
         .manage(links::PendingLink::default())
         .manage(mailview::MailHover::default())
@@ -75,6 +76,8 @@ fn main() {
             commands::set_appearance,
             commands::set_zoom,
             commands::save_attachment,
+            commands::open_saved_attachment,
+            commands::reveal_saved_attachment,
             commands::storage_info,
             commands::set_body_days,
             commands::clear_cache,

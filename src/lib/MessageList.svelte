@@ -193,8 +193,8 @@
         ? { label: 'Отметить прочитанным', run: () => setMessageFlags(item.id, { unread: false }) }
         : { label: 'Отметить непрочитанным', run: () => setMessageFlags(item.id, { unread: true }) },
       item.starred
-        ? { label: 'Снять отметку «Важное»', run: () => setMessageFlags(item.id, { starred: false }) }
-        : { label: 'Отметить важным', run: () => setMessageFlags(item.id, { starred: true }) },
+        ? { label: 'Снять отметку «Важное»', icon: 'starred-symbolic', run: () => setMessageFlags(item.id, { starred: false }) }
+        : { label: 'Отметить важным', icon: 'non-starred-symbolic', run: () => setMessageFlags(item.id, { starred: true }) },
       { label: 'Перевести письмо', run: () => { onselect(item.id); requestTranslation(item.id); } },
       { separator: true },
       { label: 'Копировать адрес отправителя', run: () => writeClipboard(item.fromAddr) },

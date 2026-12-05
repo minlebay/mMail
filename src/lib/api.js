@@ -83,6 +83,9 @@ export const cleanComposeHtml = (html) => invoke('clean_compose_html', { html })
 
 // Путь выбирается в системном диалоге ядра; возвращает false, если сохранение отменили.
 export const saveAttachment = (id, index) => invoke('save_attachment', { id, index });
+// Открыть можно только то, что сохранили в этом сеансе: ядро помнит путь по id и номеру.
+export const openSavedAttachment = (id, index) => invoke('open_saved_attachment', { id, index });
+export const revealSavedAttachment = (id, index) => invoke('reveal_saved_attachment', { id, index });
 
 // Приглашение на встречу из вложенного text/calendar: { title, allDay, start, end, location, description, recurrence, cancelled }.
 export const messageCalendarInvite = (id) => invoke('message_calendar_invite', { id });

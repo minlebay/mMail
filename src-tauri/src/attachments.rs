@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 use std::path::Path;
+use std::process::Command;
 
 use base64::Engine;
 use lol_html::{element, HtmlRewriter, Settings};
@@ -146,6 +147,23 @@ pub fn write_private(path: &Path, bytes: &[u8], overwrite: bool) -> std::io::Res
     file.write_all(bytes)?;
     file.sync_all()?;
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
+}
+
+/// Открывает сохранённый файл программой, выбранной для него в системе.
+pub fn open_externally(path: &Path) -> std::io::Result<()> {
+    Command::new("xdg-open").arg(path).spawn().map(|_| ())
+}
+
+/// Открывает каталог с файлом. В Dolphin файл сразу выделяется, остальные системы
+/// получают обычный файловый менеджер с открытым каталогом.
+pub fn reveal_in_folder(path: &Path) -> std::io::Result<()> {
+    if Command::new("dolphin").arg("--select").arg(path).spawn().is_ok() {
+        return Ok(());
+    }
+    let parent = path
+        .parent()
+        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "у файла нет каталога"))?;
+    Command::new("xdg-open").arg(parent).spawn().map(|_| ())
 }
 
 #[cfg(test)]

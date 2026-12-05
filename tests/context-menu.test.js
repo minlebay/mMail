@@ -25,3 +25,14 @@ test('page items become native entries; actions stay in the page', () => {
   runs[1]();
   assert.equal(calls, 1);
 });
+
+test('a themed icon travels with the menu item but not into the action list', () => {
+  const { native, runs } = toNative(
+    [{ label: 'Отметить важным', icon: 'non-starred-symbolic', run: () => {} }],
+    (label) => label,
+  );
+  assert.deepEqual(native, [
+    { id: 0, label: 'Отметить важным', danger: false, disabled: false, icon: 'non-starred-symbolic' },
+  ]);
+  assert.equal(runs.length, 1);
+});

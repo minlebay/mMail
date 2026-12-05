@@ -42,6 +42,9 @@ pub struct PageItem {
     danger: bool,
     #[serde(default)]
     disabled: bool,
+    /// Символический значок темы, например `starred-symbolic`; путь к файлу не принимается.
+    #[serde(default)]
+    icon: Option<String>,
     #[serde(default)]
     separator: bool,
 }
@@ -229,6 +232,21 @@ fn apply_edit(view: &webkit2gtk::WebView, action: EditAction) {
     }
 }
 
+/// Пункт с символическим значком слева. Значок задаёт страница, но только именем из темы.
+fn page_item(item: &PageItem) -> gtk::MenuItem {
+    let Some(icon) = item.icon.as_deref().filter(|icon| safe_icon(icon)) else {
+        return gtk::MenuItem::with_label(&item.label);
+    };
+    let entry = gtk::MenuItem::new();
+    let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    let image = gtk::Image::from_icon_name(Some(icon), gtk::IconSize::Menu);
+    let label = gtk::Label::new(Some(&item.label));
+    row.pack_start(&image, false, false, 0);
+    row.pack_start(&label, false, false, 0);
+    entry.add(&row);
+    entry
+}
+
 fn popup(app: &AppHandle, window_label: &str, click: Click, page: Option<PageMenu>) {
     if page.is_none() && click.edit.is_empty() {
         return;
@@ -243,7 +261,7 @@ fn popup(app: &AppHandle, window_label: &str, click: Click, page: Option<PageMen
                     continue;
                 }
                 let Some(id) = item.id else { continue };
-                let entry = gtk::MenuItem::with_label(&item.label);
+                let entry = page_item(item);
                 entry.set_sensitive(!item.disabled);
                 if item.danger {
                     entry.style_context().add_class("danger");
@@ -318,9 +336,10 @@ fn style(colors: Option<&Colors>, blur_enabled: bool) {
          }}
          .mmail-menu menuitem {{ padding: 7px 14px; border-radius: 7px; min-height: 0; color: {text}; }}
          .mmail-menu menuitem label {{ color: {text}; }}
+         .mmail-menu menuitem image {{ color: {text}; }}
          .mmail-menu menuitem:hover {{ background-color: {accent}; }}
          .mmail-menu menuitem.danger label {{ color: {danger}; }}
-         .mmail-menu menuitem:disabled label {{ opacity: 0.45; }}
+         .mmail-menu menuitem:disabled label, .mmail-menu menuitem:disabled image {{ opacity: 0.45; }}
          .mmail-menu separator {{ margin: 5px 6px; min-height: 1px; background-color: {border}; }}",
         r = CORNER_RADIUS
     );
@@ -333,6 +352,15 @@ fn style(colors: Option<&Colors>, blur_enabled: bool) {
             gtk::StyleContext::add_provider_for_screen(&screen, provider, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
         }
     });
+}
+
+/// Имя значка из темы: только строчные латинские буквы, цифры и разделители.
+fn safe_icon(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 64
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_' | b'.'))
 }
 
 /// Цвет из CSS-переменной страницы; в CSS GTK попадает только такой.
@@ -388,5 +416,14 @@ mod tests {
         assert!(!safe_color("red; } * { background: url(http://x) "));
         assert!(!safe_color("red}"));
         assert!(!safe_color(""));
+    }
+
+    #[test]
+    fn menu_icons_are_theme_names_not_paths() {
+        assert!(safe_icon("starred-symbolic"));
+        assert!(safe_icon("non-starred-symbolic"));
+        assert!(!safe_icon("../../etc/passwd"));
+        assert!(!safe_icon("Star Icon"));
+        assert!(!safe_icon(""));
     }
 }
