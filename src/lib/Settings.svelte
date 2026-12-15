@@ -9,7 +9,7 @@
   import Select from './Select.svelte';
   import TitleBar from './TitleBar.svelte';
   import { THEMES, applyTheme, isDark } from './themes.js';
-  import { setAppearance, listAccounts, addAccount, removeAccount, storageInfo, setBodyDays, clearCache, setShowAllAccounts, googleStatus, googleConnect, googleDisconnect, setNotifications, setTitleButtons, setCalendarView, setCalendarFullTitles, setSoftMailEdges } from './api.js';
+  import { setAppearance, listAccounts, addAccount, removeAccount, storageInfo, setBodyDays, clearCache, setShowAllAccounts, googleStatus, googleConnect, googleDisconnect, setNotifications, setTitleButtons, setCalendarView, setCalendarFullTitles, setSoftMailEdges, updateStatus, checkUpdate } from './api.js';
 
   let { appearance } = $props();
 
@@ -26,6 +26,23 @@
   let tab = $state('appearance');
   let version = $state('');
   getVersion().then((v) => (version = v));
+  let updateInfo = $state(null);
+  let updateChecking = $state(false);
+  let updateNotice = $state('');
+  updateStatus().then((status) => (updateInfo = status)).catch(() => {});
+  async function checkUpdates() {
+    if (updateChecking) return;
+    updateChecking = true;
+    updateNotice = '';
+    try {
+      updateInfo = await checkUpdate();
+      if (!updateInfo.available) updateNotice = `Установлена последняя версия (${updateInfo.currentVersion})`;
+    } catch (error) {
+      updateNotice = String(error);
+    } finally {
+      updateChecking = false;
+    }
+  }
   // Начальные значения формы; дальше форма сама пишет в appearance.
   const initial = untrack(() => $state.snapshot(appearance));
   let theme = $state(initial.theme);
@@ -453,19 +470,39 @@
         </p>
       </section>
     {/if}
-    <p class="version">mMail {version}</p>
+    <div class="about">
+      <button class="chip" disabled={updateChecking} onclick={checkUpdates}>
+        {updateChecking ? $t("Проверяю…") : $t("Проверить обновления")}
+      </button>
+      {#if updateInfo?.available}
+        <span class="available">{$t("Доступно обновление {version}", { version: updateInfo.latestVersion })}</span>
+      {:else if updateNotice}
+        <span class="muted">{$t(updateNotice)}</span>
+      {/if}
+      <span class="version">mMail {version}</span>
+    </div>
   </div>
   </div>
   </div>
 </div>
 
 <style>
+  .about {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    flex-wrap: wrap;
+    gap: 10px;
+    margin-top: 18px;
+  }
   .version {
-    margin: 18px 0 0;
     font-size: 12px;
     color: var(--muted);
-    text-align: right;
     user-select: text;
+  }
+  .available {
+    color: var(--accent);
+    font-size: 12.5px;
   }
   .glass-heading { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
   .window {

@@ -26,6 +26,8 @@
     "allow-clear-cache",
     "allow-set-show-all-accounts",
     "allow-set-notifications",
+    "allow-update-status",
+    "allow-check-update",
     "core:event:allow-listen",
     "core:event:allow-unlisten",
     "core:window:allow-start-dragging",

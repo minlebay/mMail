@@ -1366,5 +1366,9 @@
   "Установлена последняя версия ({version})": {
     "en": "You have the latest version ({version})",
     "sr": "Instalirana je najnovija verzija ({version})"
+  },
+  "Проверяю…": {
+    "en": "Checking…",
+    "sr": "Proveravam…"
   }
 }
