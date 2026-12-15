@@ -81,9 +81,6 @@
     <button class="ctl" aria-label={$t("Настройки")} title={$t("Настройки")} onclick={onsettings}>
       <Icon name="settings" size={14} />
     </button>
-    <button class="ctl" class:spinning={checking} aria-label={$t("Проверить почту")} title={$t("Проверить почту")} disabled={checking} onclick={check}>
-      <Icon name="refresh" size={14} />
-    </button>
     <button
       class="ctl update"
       class:accent={update?.available}
@@ -94,6 +91,9 @@
       onclick={() => oncheckupdate?.()}
     >
       <Icon name="update" size={14} />
+    </button>
+    <button class="ctl" class:spinning={checking} aria-label={$t("Проверить почту")} title={$t("Проверить почту")} disabled={checking} onclick={check}>
+      <Icon name="refresh" size={14} />
     </button>
     <button class="pill" class:active={zoomOpen} title={$t("Масштаб (Ctrl +/−/0)")} onclick={() => (zoomOpen = !zoomOpen)}>{percent(zoom)}</button>
   </div>
