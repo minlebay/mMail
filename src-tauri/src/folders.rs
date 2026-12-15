@@ -73,6 +73,76 @@ pub fn rank(folder: Folder) -> u8 {
     }
 }
 
+/// Кодирует имя папки в «modified UTF-7» (RFC 3501, 5.1.3): не-ASCII символы — в base64
+/// от UTF-16BE с `,` вместо `/`, `&` — как `&-`. Обратное к [`decode_mutf7`].
+pub fn encode_mutf7(name: &str) -> String {
+    fn flush(buf: &mut Vec<u16>, out: &mut String) {
+        if buf.is_empty() {
+            return;
+        }
+        let mut bytes = Vec::with_capacity(buf.len() * 2);
+        for unit in buf.drain(..) {
+            bytes.extend_from_slice(&unit.to_be_bytes());
+        }
+        out.push('&');
+        out.push_str(&base64::engine::general_purpose::STANDARD_NO_PAD.encode(bytes).replace('/', ","));
+        out.push('-');
+    }
+
+    let mut out = String::with_capacity(name.len());
+    let mut buf = Vec::new();
+    for c in name.chars() {
+        if c == '&' {
+            flush(&mut buf, &mut out);
+            out.push_str("&-");
+        } else if (' '..='~').contains(&c) {
+            flush(&mut buf, &mut out);
+            out.push(c);
+        } else {
+            let mut units = [0u16; 2];
+            buf.extend_from_slice(c.encode_utf16(&mut units));
+        }
+    }
+    flush(&mut buf, &mut out);
+    out
+}
+
+/// Имя новой папки для IMAP из введённого человеком пути: части можно разделять `/`
+/// или разделителем сервера, пробелы по краям убираются, каждая часть кодируется
+/// в modified UTF-7. Пустые части и `INBOX` запрещены.
+pub fn new_folder_name(input: &str, delimiter: &str) -> Result<String, String> {
+    let input = input.trim();
+    if input.is_empty() {
+        return Err("Имя папки не может быть пустым".into());
+    }
+    let delimiter = if delimiter.is_empty() { "/" } else { delimiter };
+    let mut parts = Vec::new();
+    for chunk in input.split('/') {
+        let chunks: Vec<&str> = if delimiter != "/" { chunk.split(delimiter).collect() } else { vec![chunk] };
+        for raw in chunks {
+            let part = raw.trim();
+            if part.is_empty() {
+                return Err("Имя папки не должно содержать пустых частей".into());
+            }
+            if part.chars().any(char::is_control) {
+                return Err("Имя папки содержит недопустимые символы".into());
+            }
+            if part.len() > 255 {
+                return Err("Слишком длинное имя папки".into());
+            }
+            parts.push(part);
+        }
+    }
+    if parts[0].eq_ignore_ascii_case("INBOX") || parts[0].eq_ignore_ascii_case("[Gmail]") {
+        return Err("Нельзя создать папку INBOX".into());
+    }
+    let name = parts.iter().map(|part| encode_mutf7(part)).collect::<Vec<_>>().join(delimiter);
+    if name.len() > 1024 {
+        return Err("Слишком длинное имя папки".into());
+    }
+    Ok(name)
+}
+
 /// Имена папок IMAP — «modified UTF-7» (RFC 3501, 5.1.3): `&` открывает base64 от UTF-16BE,
 /// с `,` вместо `/`; `&-` — сам амперсанд. Битые последовательности оставляем как есть.
 pub fn decode_mutf7(name: &str) -> String {
@@ -125,5 +195,26 @@ mod tests {
     fn nested_names_use_the_server_delimiter() {
         assert_eq!(display_name("Work|Projects", Some("|")), "Work / Projects");
         assert_eq!(display_name("[Gmail]/Spam", Some("/")), "[Gmail] / Spam");
+    }
+
+    #[test]
+    fn encodes_modified_utf7_and_round_trips() {
+        for name in ["INBOX", "Работа", "Работа/2026", "Tom & Jerry", "Проекты 🚀", "a&b-в"] {
+            assert_eq!(decode_mutf7(&encode_mutf7(name)), name, "{name}");
+        }
+        assert_eq!(encode_mutf7("Tom & Jerry"), "Tom &- Jerry");
+        assert_eq!(encode_mutf7("Работа"), "&BCAEMAQxBD4EQgQw-");
+    }
+
+    #[test]
+    fn builds_creation_names_for_different_folder_delimiters() {
+        let name = new_folder_name(" Работа / 2026 ", "/").unwrap();
+        assert_eq!(decode_mutf7(&name), "Работа/2026");
+        let yandex = new_folder_name("Работа/Проекты", "|").unwrap();
+        assert_eq!(yandex, format!("{}|{}", encode_mutf7("Работа"), encode_mutf7("Проекты")));
+        assert!(new_folder_name("", "/").is_err());
+        assert!(new_folder_name("Работа//Проекты", "/").is_err());
+        assert!(new_folder_name("INBOX", "/").is_err());
+        assert!(new_folder_name("Работа\n2026", "/").is_err());
     }
 }

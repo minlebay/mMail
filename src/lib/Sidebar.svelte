@@ -7,7 +7,7 @@
   import ModeSwitch from './ModeSwitch.svelte';
 
   // groups: [{ account: null | '' | email, title, folders: [{ id, name, unread }] }]
-  let { mode, onmode, groups, active, onpick, oncompose, onrefresh, onerror, footer = null } = $props();
+  let { mode, onmode, groups, active, onpick, oncompose, onrefresh, onerror, oncreatefolder = null, onrules = null, footer = null } = $props();
 
   const ICONS = { inbox: 'inbox', starred: 'star', sent: 'send', drafts: 'file', trash: 'trash', junk: 'spam', archive: 'archive' };
   // Свои папки приходят с путём «Работа / Проекты»: в дереве — последняя часть с отступом.
@@ -49,6 +49,15 @@
         label: folder ? 'Отметить все прочитанными' : 'Отметить входящие прочитанными',
         run: () => markFolderRead(group.account, target.id).then(onrefresh, (e) => onerror?.(String(e))),
       });
+    }
+    if (group.account && !folder) {
+      items.push(
+        { separator: true },
+        { label: 'Создать папку…', run: () => oncreatefolder?.(group.account) },
+        { label: 'Правила сортировки…', run: () => onrules?.(group.account) },
+      );
+    } else if (group.account && folder && !['inbox', 'starred', 'sent', 'drafts'].includes(folder.id)) {
+      items.push({ separator: true }, { label: 'Правило для этой папки…', run: () => onrules?.(group.account, folder.id) });
     }
     if (!folder) items.push({ label: collapsed.has(keyOf(group.account)) ? 'Развернуть папки' : 'Свернуть папки', run: () => toggle(group.account) });
     if (group.account) items.push({ separator: true }, { label: 'Копировать адрес', run: () => writeClipboard(group.account) });

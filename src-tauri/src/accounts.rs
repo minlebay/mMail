@@ -14,6 +14,8 @@ pub struct Provider {
     pub smtp_host: &'static str,
     /// Сервер сам кладёт отправленное через SMTP в «Отправленные».
     pub saves_sent: bool,
+    /// Разделитель вложенных папок в LIST/CREATE, если сервер не сообщил свой.
+    pub folder_delimiter: &'static str,
     /// Authserv-id серверов провайдера: верим только их Authentication-Results.
     pub trusted_authserv: &'static [&'static str],
 }
@@ -22,6 +24,7 @@ pub const YANDEX: Provider = Provider {
     imap_host: "imap.yandex.com",
     smtp_host: "smtp.yandex.com",
     saves_sent: false,
+    folder_delimiter: "|",
     // authserv-id должен быть доменом самой Яндекса, а не любого сервера, который прислал письмо.
     trusted_authserv: &[
         ".yandex.net",
@@ -35,6 +38,7 @@ pub const GMAIL: Provider = Provider {
     imap_host: "imap.gmail.com",
     smtp_host: "smtp.gmail.com",
     saves_sent: true,
+    folder_delimiter: "/",
     trusted_authserv: &["mx.google.com"],
 };
 

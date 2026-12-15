@@ -46,6 +46,8 @@ const TIMEOUT: Duration = Duration::from_secs(20);
 const FLAGS_EVERY: Duration = Duration::from_secs(60);
 /// Сколько кнопка «Проверить почту» ждёт ящики.
 const CHECK_TIMEOUT: Duration = Duration::from_secs(15);
+/// Сколько создание папки ждёт, пока ящик впервые подключится.
+const FOLDER_WAIT: Duration = Duration::from_secs(20);
 /// Сколько открытие письма ждёт, пока ящик закончит вход и обход папок.
 const CONNECT_WAIT: Duration = Duration::from_secs(60);
 /// У скольких последних писем папки сверять флаги.
@@ -74,9 +76,13 @@ async fn connect(account: &Account, password: &str) -> Result<Session> {
     Ok(session)
 }
 
-/// Все папки ящика, которые стоит синхронизировать (см. [`folders::classify`]), в порядке дерева.
-async fn discover_folders(session: &mut Session) -> Result<Vec<ServerFolder>> {
+/// Все папки ящика, которые стоит синхронизировать (см. [`folders::classify`]), в порядке дерева,
+/// и разделитель вложенности из LIST (если сервер его сообщил).
+async fn discover_folders(session: &mut Session) -> Result<(Vec<ServerFolder>, Option<String>)> {
     let names: Vec<_> = session.list(Some(""), Some("*")).await?.try_collect().await?;
+    let delimiter = names
+        .iter()
+        .find_map(|name| name.delimiter().filter(|d| !d.is_empty()).map(str::to_string));
     let mut found: Vec<ServerFolder> = Vec::new();
     for name in &names {
         let Some(folder) = folders::classify(name) else { continue };
@@ -91,7 +97,7 @@ async fn discover_folders(session: &mut Session) -> Result<Vec<ServerFolder>> {
         found.push(ServerFolder { folder: Folder::Inbox, server_name: "INBOX".into(), display: "INBOX".into() });
     }
     found.sort_by(|a, b| (folders::rank(a.folder), a.display.to_lowercase()).cmp(&(folders::rank(b.folder), b.display.to_lowercase())));
-    Ok(found)
+    Ok((found, delimiter))
 }
 
 /// Синхронизация папки: письма, которые есть на сервере, но ещё нет в кэше.
@@ -104,11 +110,13 @@ struct Cursor {
     total: usize,
     /// UID ещё не загруженных писем, от новых к старым; пусто — папка загружена целиком.
     missing: Vec<u32>,
+    /// UID писем, уже известных из кэша при сканировании: правила применяются к более новым.
+    fresh_after: u32,
     /// Текущий размер порции (подстраивается под скорость сервера).
     batch: usize,
 }
 
-async fn fetch_batch(session: &mut Session, account: &str, cursor: &mut Cursor) -> Result<Vec<Message>> {
+async fn fetch_batch(app: &AppHandle, session: &mut Session, account: &str, cursor: &mut Cursor) -> Result<Vec<Message>> {
     if cursor.missing.is_empty() {
         return Ok(Vec::new());
     }
@@ -151,6 +159,14 @@ async fn fetch_batch(session: &mut Session, account: &str, cursor: &mut Cursor) 
         );
     }
     cursor.batch = if took > SLOW_BATCH { (cursor.batch / 2).max(MIN_BATCH) } else if took < FAST_BATCH { (cursor.batch * 2).min(BATCH as usize) } else { cursor.batch };
+    if cursor.folder == Folder::Inbox && parsed.iter().any(|m| m.uid.is_some_and(|uid| uid > cursor.fresh_after)) {
+        let (fresh, history): (Vec<Message>, Vec<Message>) =
+            parsed.into_iter().partition(|m| m.uid.is_some_and(|uid| uid > cursor.fresh_after));
+        let mut kept = apply_rules(app, account, fresh).await;
+        let mut combined = history;
+        combined.append(&mut kept);
+        parsed = combined;
+    }
     Ok(parsed)
 }
 
@@ -344,6 +360,10 @@ struct Connection {
     account: Account,
     /// Папки в порядке дерева, с именами для людей; обновляются по LIST раз в минуту.
     list: std::sync::Mutex<Vec<ServerFolder>>,
+    /// Разделитель вложенности папок из LIST (для CREATE).
+    delimiter: std::sync::Mutex<String>,
+    /// Папку создали из интерфейса — синхронизации пора перечитать LIST.
+    folders_changed: AtomicBool,
     reader: Mutex<Option<Session>>,
     /// Ящик удалён или добавлен заново — фоновая синхронизация должна остановиться.
     cancelled: AtomicBool,
@@ -358,6 +378,10 @@ impl Connection {
     /// Имя папки на сервере для команд IMAP.
     fn server_name(&self, folder: Folder) -> Option<String> {
         self.list.lock().unwrap().iter().find(|f| f.folder == folder).map(|f| f.server_name.clone())
+    }
+
+    fn delimiter(&self) -> String {
+        self.delimiter.lock().unwrap().clone()
     }
 }
 
@@ -568,7 +592,7 @@ async fn run_sync(app: &AppHandle, account: Account) -> Result<()> {
     let capabilities = session.capabilities().await;
     let store = app.state::<Store>();
     let started = std::time::Instant::now();
-    let list = discover_folders(&mut session).await?;
+    let (list, delimiter) = discover_folders(&mut session).await?;
     eprintln!(
         "mMail: {}: LIST — {} папок за {:?}",
         console_safe(&email),
@@ -600,9 +624,12 @@ async fn run_sync(app: &AppHandle, account: Account) -> Result<()> {
         );
         store.remove_folder(&email, gone);
     }
+    let delimiter = delimiter.unwrap_or_else(|| account.provider.folder_delimiter.to_string());
     let conn = Arc::new(Connection {
         account,
         list: std::sync::Mutex::new(list),
+        delimiter: std::sync::Mutex::new(delimiter),
+        folders_changed: AtomicBool::new(false),
         reader: Mutex::new(Some(reader)),
         cancelled: AtomicBool::new(false),
         check: AtomicBool::new(false),
@@ -629,7 +656,7 @@ async fn run_sync(app: &AppHandle, account: Account) -> Result<()> {
     for cursor in &mut cursors {
         // Письма из кэша уже на экране; до первой порции показываем, сколько ещё качать.
         step(cursor, Vec::new());
-        match fetch_batch(&mut session, &email, cursor).await {
+        match fetch_batch(app, &mut session, &email, cursor).await {
             Ok(messages) => step(cursor, messages),
             Err(e) => {
                 eprintln!(
@@ -694,7 +721,10 @@ async fn run_sync(app: &AppHandle, account: Account) -> Result<()> {
         }
         // Всё загружено и сервер умеет IDLE: ждём его событий на «Входящих» до минуты.
         // IDLE забирает сессию себе, поэтому эта ветка — отдельно от общего блока ниже.
-        let quiet = idle && !prefetching && cursors.iter().all(|c| c.missing.is_empty());
+        let quiet = idle
+            && !prefetching
+            && !conn.folders_changed.load(Ordering::Relaxed)
+            && cursors.iter().all(|c| c.missing.is_empty());
         if quiet && last_flags.elapsed() < FLAGS_EVERY {
             if !idle_ok {
                 set_status(app, &email, "ok", "");
@@ -735,6 +765,12 @@ async fn run_sync(app: &AppHandle, account: Account) -> Result<()> {
             continue;
         }
         let result: Result<()> = async {
+            if conn.folders_changed.swap(false, Ordering::Relaxed) {
+                resync_folders(app, &mut session, &conn, &mut cursors).await?;
+                refresh(app, &mut session, &email, &mut cursors, true).await?;
+                last_flags = std::time::Instant::now();
+                last_poll = last_flags;
+            }
             if last_flags.elapsed() >= FLAGS_EVERY {
                 resync_folders(app, &mut session, &conn, &mut cursors).await?;
                 refresh(app, &mut session, &email, &mut cursors, true).await?;
@@ -750,7 +786,7 @@ async fn run_sync(app: &AppHandle, account: Account) -> Result<()> {
                 recipients_filled = true;
             }
             if let Some(cursor) = cursors.iter_mut().find(|c| !c.missing.is_empty()) {
-                let messages = fetch_batch(&mut session, &email, cursor).await?;
+                let messages = fetch_batch(app, &mut session, &email, cursor).await?;
                 step(cursor, messages);
                 idle_ok = false;
             } else if prefetching {
@@ -891,6 +927,7 @@ async fn scan_folder(app: &AppHandle, session: &mut Session, email: &str, f: &Se
         let _ = app.emit("mailbox-changed", ());
     }
     let known = store.uids(email, f.folder);
+    let fresh_after = known.iter().copied().max().unwrap_or(0);
     let missing = missing_uids(&on_server, &known);
     Ok(Cursor {
         folder: f.folder,
@@ -898,6 +935,7 @@ async fn scan_folder(app: &AppHandle, session: &mut Session, email: &str, f: &Se
         display: f.display.clone(),
         total: on_server.len(),
         missing,
+        fresh_after,
         batch: BATCH as usize,
     })
 }
@@ -913,7 +951,10 @@ fn missing_uids(on_server: &HashSet<u32>, known: &HashSet<u32>) -> Vec<u32> {
 async fn resync_folders(app: &AppHandle, session: &mut Session, conn: &Connection, cursors: &mut Vec<Cursor>) -> Result<()> {
     let email = conn.account.email.as_str();
     let store = app.state::<Store>();
-    let list = discover_folders(session).await?;
+    let (list, delimiter) = discover_folders(session).await?;
+    if let Some(delimiter) = delimiter {
+        *conn.delimiter.lock().unwrap() = delimiter;
+    }
     let mut changed = false;
     cursors.retain(|c| {
         let keep = list.iter().any(|f| f.folder == c.folder && f.server_name == c.name);
@@ -1074,6 +1115,66 @@ async fn prefetch_bodies(
     Ok(cursors.iter().map(|c| pending(c, skipped).len()).sum())
 }
 
+/// Применяет правила сортировки к новым письмам «Входящих»: подходящие переносит на сервере
+/// и возвращает только оставшиеся во «Входящих» письма (перенесённые не попадают в кэш здесь —
+/// они придут при синхронизации целевой папки).
+async fn apply_rules(app: &AppHandle, email: &str, messages: Vec<Message>) -> Vec<Message> {
+    let rules = app.state::<ConfigStore>().get().rules;
+    if rules.is_empty() || !messages.iter().any(|m| m.folder == Folder::Inbox) {
+        return messages;
+    }
+    let imap = app.state::<Imap>();
+    let mut kept = Vec::with_capacity(messages.len());
+    let mut moved = false;
+    for message in messages {
+        if message.folder != Folder::Inbox {
+            kept.push(message);
+            continue;
+        }
+        let Some(rule) = crate::rules::matching_rule(&rules, email, &message) else {
+            kept.push(message);
+            continue;
+        };
+        let Some(target) = Folder::from_key(&rule.target) else {
+            kept.push(message);
+            continue;
+        };
+        let Some(uid) = message.uid else {
+            kept.push(message);
+            continue;
+        };
+        if target == Folder::Inbox {
+            kept.push(message);
+            continue;
+        }
+        match imap.move_message(email, Folder::Inbox, uid, target).await {
+            Ok(()) => {
+                moved = true;
+                eprintln!(
+                    "mMail: {}: правило {} перенесло письмо {} в {}",
+                    console_safe(email),
+                    rule.id,
+                    uid,
+                    console_safe(&target.key())
+                );
+            }
+            Err(e) => {
+                eprintln!(
+                    "mMail: {}: правило {} не сработало: {}",
+                    console_safe(email),
+                    rule.id,
+                    console_safe(&e.to_string())
+                );
+                kept.push(message);
+            }
+        }
+    }
+    if moved {
+        let _ = app.emit("mailbox-changed", ());
+    }
+    kept
+}
+
 /// Новые письма (UID больше известных) и, если `with_flags`, актуальные флаги последних писем.
 async fn refresh(app: &AppHandle, session: &mut Session, email: &str, cursors: &mut [Cursor], with_flags: bool) -> Result<()> {
     let store = app.state::<Store>();
@@ -1129,6 +1230,11 @@ async fn refresh(app: &AppHandle, session: &mut Session, email: &str, cursors: &
                 .filter(|f| f.uid.is_some_and(|uid| uid > max))
                 .filter_map(|f| to_message(f, email, cursor.folder))
                 .collect();
+            let fresh = if cursor.folder == Folder::Inbox {
+                apply_rules(app, email, fresh).await
+            } else {
+                fresh
+            };
             if !fresh.is_empty() {
                 // Новые непрочитанные во «Входящих» — уведомление (после записи: нужен id для клика).
                 let incoming: Vec<(u32, String, String)> = fresh
@@ -1336,6 +1442,60 @@ impl Imap {
         Ok(result?)
     }
 
+    /// Создаёт папку (в Gmail — метку) в ящике; вложенные части можно разделять `/`.
+    /// Сразу обновляет список папок подключения и будит синхронизацию перечитать LIST.
+    pub async fn create_folder(&self, email: &str, input: &str) -> Result<String> {
+        let conn = self.wait_connection(email, FOLDER_WAIT).await.ok_or("ящик ещё подключается")?;
+        let delimiter = conn.delimiter();
+        let server_name = folders::new_folder_name(input, &delimiter)?;
+        if conn.list.lock().unwrap().iter().any(|f| f.server_name.eq_ignore_ascii_case(&server_name)) {
+            return Err("Папка с таким именем уже есть".into());
+        }
+        let mut reader = conn.reader.lock().await;
+        if reader.is_none() {
+            let password = accounts::password(email).await?;
+            *reader = Some(connect(&conn.account, &password).await?);
+        }
+        let session = reader.as_mut().unwrap();
+        let created: Result<()> = async {
+            let mut existing: HashSet<String> = conn.list.lock().unwrap().iter().map(|f| f.server_name.clone()).collect();
+            let mut prefix = String::new();
+            for part in server_name.split(&delimiter) {
+                if !prefix.is_empty() {
+                    prefix.push_str(&delimiter);
+                }
+                prefix.push_str(part);
+                if existing.contains(&prefix) {
+                    continue;
+                }
+                session
+                    .create(&prefix)
+                    .await
+                    .map_err(|e| format!("не удалось создать папку: {e}"))?;
+                existing.insert(prefix.clone());
+            }
+            Ok(())
+        }
+        .await;
+        if let Err(e) = created {
+            *reader = None;
+            return Err(e);
+        }
+        let refreshed = discover_folders(session).await;
+        if refreshed.is_err() {
+            *reader = None;
+        }
+        if let Ok((list, new_delimiter)) = refreshed {
+            *conn.list.lock().unwrap() = list;
+            if let Some(delimiter) = new_delimiter {
+                *conn.delimiter.lock().unwrap() = delimiter;
+            }
+        }
+        conn.folders_changed.store(true, Ordering::Relaxed);
+        conn.wake.notify_one();
+        Ok(server_name)
+    }
+
     /// Atomic move of one UID; never expunge unrelated messages.
     pub async fn move_to_trash(&self, email: &str, folder: Folder, uid: u32) -> Result<()> {
         if folder == Folder::Trash { return Ok(()); }
@@ -1426,7 +1586,7 @@ pub async fn fetch_raw_detached(email: &str, folder: Folder, uid: u32) -> Result
     let password = accounts::password(&account.email).await?;
     let mut session = connect(&account, &password).await?;
     let result = async {
-        let folders = discover_folders(&mut session).await?;
+        let (folders, _) = discover_folders(&mut session).await?;
         let name = folders
             .iter()
             .find(|f| f.folder == folder)

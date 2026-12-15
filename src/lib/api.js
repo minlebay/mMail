@@ -101,6 +101,11 @@ export const markFolderRead = (account, folder, query = '', fromAddr = null, toA
   invoke('mark_folder_read', { account, folder, query, fromAddr, toAddr });
 export const trashMessage = (id) => invoke('trash_message', { id });
 export const moveMessages = (ids, account, folder) => invoke('move_messages', { ids, account, folder });
+export const createFolder = (account, name) => invoke('create_folder', { account, name });
+// Правила сортировки: { id, account, field, value, target, enabled }.
+export const listRules = () => invoke('list_rules');
+export const saveRule = (rule) => invoke('save_rule', rule);
+export const deleteRule = (id) => invoke('delete_rule', { id });
 // flags: { unread?: boolean, starred?: boolean } — «важное» это флаг, письмо остаётся в своей папке.
 export const setMessageFlags = (id, flags) => invoke('set_message_flags', { id, unread: flags.unread ?? null, starred: flags.starred ?? null });
 // Перевод (Google, по явному действию): { text, srcdoc?, sourceLanguage }. srcdoc — для песочницы письма.

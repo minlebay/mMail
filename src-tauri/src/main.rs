@@ -20,6 +20,7 @@ mod mailview;
 mod memory;
 mod notify;
 mod remote;
+mod rules;
 mod sanitize;
 mod scheme;
 mod smtp;
@@ -117,6 +118,10 @@ fn main() {
             commands::set_message_flags,
             commands::trash_message,
             commands::move_messages,
+            commands::create_folder,
+            rules::list_rules,
+            rules::save_rule,
+            rules::delete_rule,
             translation::translate_message,
             translation::translate_text,
             translation::translate_selection_request,

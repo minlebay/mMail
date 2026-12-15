@@ -739,6 +739,20 @@ pub async fn trash_message(app: tauri::AppHandle, store: State<'_, Store>, imap:
     Ok(())
 }
 
+/// Создаёт папку (в Gmail — метку) в ящике; вложенные части можно разделять `/`.
+#[tauri::command]
+pub async fn create_folder(
+    app: tauri::AppHandle,
+    imap: State<'_, Imap>,
+    account: String,
+    name: String,
+) -> Result<String, String> {
+    let account = crate::accounts::Account::new(&account).map_err(|e| e.to_string())?;
+    let created = imap.create_folder(&account.email, &name).await.map_err(|e| e.to_string())?;
+    let _ = tauri::Emitter::emit(&app, "mailbox-changed", ());
+    Ok(created)
+}
+
 /// Перетаскивание на папку: переносит письма в папку `folder` (ключ `inbox`, `junk`, `f:…`)
 /// их же ящика. `account` — ящик узла дерева, на который бросили (`None` — «Все ящики»).
 #[tauri::command]

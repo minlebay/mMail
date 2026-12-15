@@ -8,6 +8,8 @@
   import AppControls from './lib/AppControls.svelte';
   import LinkDialog from './lib/LinkDialog.svelte';
   import TranslationDialog from './lib/TranslationDialog.svelte';
+  import FolderDialog from './lib/FolderDialog.svelte';
+  import RulesDialog from './lib/RulesDialog.svelte';
   import Splitter from './lib/Splitter.svelte';
   import CalendarSidebar from './lib/calendar/CalendarSidebar.svelte';
   import CalendarView from './lib/calendar/CalendarView.svelte';
@@ -92,6 +94,8 @@
   }
 
   let groups = $state([]);
+  let folderDialog = $state(null);
+  let rulesDialog = $state(null);
   // account: null — все ящики, '' — демо, иначе адрес ящика.
   let active = $state({ account: null, folder: 'inbox' });
   let selectedId = $state(null);
@@ -399,7 +403,19 @@
     {#if wide && mode === 'calendar'}
       {@render calendarSidebar()}
     {:else}
-    <Sidebar {mode} onmode={setMode} {groups} {active} onpick={pickFolder} oncompose={(from) => openCompose(from ? { from } : {})} onrefresh={() => { version++; refreshFolders(); }} onerror={showToast} footer={appControls} />
+    <Sidebar
+      {mode}
+      onmode={setMode}
+      {groups}
+      {active}
+      onpick={pickFolder}
+      oncompose={(from) => openCompose(from ? { from } : {})}
+      onrefresh={() => { version++; refreshFolders(); }}
+      onerror={showToast}
+      oncreatefolder={(account) => (folderDialog = { account })}
+      onrules={(account, target = null) => (rulesDialog = { account, target })}
+      footer={appControls}
+    />
     {/if}
     <Splitter value={sizes.sidebar} min={150} max={380} initial={SIZES.sidebar} onchange={(px) => resize('sidebar', px)} />
     <MessageList onreply={replyTo} onerror={showToast} account={active.account} folder={active.folder} {version} {selectedId} onselect={(id) => (selectedId = id)} />
@@ -431,6 +447,17 @@
 
   <LinkDialog />
   <TranslationDialog />
+  {#if folderDialog}
+    <FolderDialog account={folderDialog.account} onclose={() => (folderDialog = null)} oncreated={refreshFolders} />
+  {/if}
+  {#if rulesDialog}
+    <RulesDialog
+      account={rulesDialog.account}
+      target={rulesDialog.target}
+      folders={groups.find((group) => group.account === rulesDialog.account)?.folders ?? []}
+      onclose={() => (rulesDialog = null)}
+    />
+  {/if}
   {#if toast}<div class="toast">{$t(toast)}</div>{/if}
 </div>
 

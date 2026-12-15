@@ -69,6 +69,8 @@ pub struct Config {
     pub translate_to: Option<String>,
     /// Отправители, у которых внешнее содержимое показывается сразу (адреса в нижнем регистре).
     pub trusted_senders: BTreeSet<String>,
+    /// Правила сортировки входящих писем по папкам.
+    pub rules: Vec<crate::rules::Rule>,
 }
 
 pub struct ConfigStore {
@@ -210,5 +212,22 @@ mod language_tests {
     #[test]
     fn unknown_language_falls_back_to_russian() {
         assert_eq!(Config { language: "unknown".into(), ..Default::default() }.language(), "ru");
+    }
+
+    #[test]
+    fn old_configs_have_no_sorting_rules_and_rules_round_trip() {
+        let old: Config = serde_json::from_str("{}").unwrap();
+        assert!(old.rules.is_empty());
+        let rule = crate::rules::Rule {
+            id: 1,
+            account: "me@ya.ru".into(),
+            field: "from".into(),
+            value: "example.com".into(),
+            target: "f:Work".into(),
+            enabled: true,
+        };
+        let config = Config { rules: vec![rule.clone()], ..Default::default() };
+        let restored: Config = serde_json::from_str(&serde_json::to_string(&config).unwrap()).unwrap();
+        assert_eq!(restored.rules, vec![rule]);
     }
 }

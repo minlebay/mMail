@@ -1370,5 +1370,157 @@
   "Проверяю…": {
     "en": "Checking…",
     "sr": "Proveravam…"
+  },
+  "Создать папку…": {
+    "en": "Create folder…",
+    "sr": "Napravi fasciklu…"
+  },
+  "Правила сортировки…": {
+    "en": "Sorting rules…",
+    "sr": "Pravila sortiranja…"
+  },
+  "Правило для этой папки…": {
+    "en": "Rule for this folder…",
+    "sr": "Pravilo za ovu fasciklu…"
+  },
+  "Новая папка": {
+    "en": "New folder",
+    "sr": "Nova fascikla"
+  },
+  "Название папки": {
+    "en": "Folder name",
+    "sr": "Naziv fascikle"
+  },
+  "Например: Работа/Проекты": {
+    "en": "For example: Work/Projects",
+    "sr": "Na primer: Posao/Projekti"
+  },
+  "Для вложенных папок разделяйте части косой чертой. В Gmail папка — это метка.": {
+    "en": "Separate nested folder parts with a slash. In Gmail a folder is a label.",
+    "sr": "Delove ugnježđenih fascikli razdvojite kosom crtom. U Gmail-u fascikla je oznaka."
+  },
+  "Создаю…": {
+    "en": "Creating…",
+    "sr": "Pravim…"
+  },
+  "Создать": {
+    "en": "Create",
+    "sr": "Napravi"
+  },
+  "Правила сортировки": {
+    "en": "Sorting rules",
+    "sr": "Pravila sortiranja"
+  },
+  "От кого": {
+    "en": "From",
+    "sr": "Od"
+  },
+  "Загружаю…": {
+    "en": "Loading…",
+    "sr": "Učitavam…"
+  },
+  "Правил пока нет": {
+    "en": "No rules yet",
+    "sr": "Još nema pravila"
+  },
+  "Правило включено": {
+    "en": "Rule enabled",
+    "sr": "Pravilo je uključeno"
+  },
+  "Изменить правило": {
+    "en": "Edit rule",
+    "sr": "Izmeni pravilo"
+  },
+  "Удалить правило": {
+    "en": "Delete rule",
+    "sr": "Obriši pravilo"
+  },
+  "Новое правило": {
+    "en": "New rule",
+    "sr": "Novo pravilo"
+  },
+  "Условие": {
+    "en": "Condition",
+    "sr": "Uslov"
+  },
+  "Например: часть темы": {
+    "en": "For example: part of the subject",
+    "sr": "Na primer: deo naslova"
+  },
+  "Например: адрес, домен или имя": {
+    "en": "For example: address, domain or name",
+    "sr": "Na primer: adresa, domen ili ime"
+  },
+  "Папка назначения": {
+    "en": "Destination folder",
+    "sr": "Odredišna fascikla"
+  },
+  "Создать правило": {
+    "en": "Create rule",
+    "sr": "Napravi pravilo"
+  },
+  "Правило применяется к новым письмам во «Входящих»": {
+    "en": "The rule applies to new incoming messages",
+    "sr": "Pravilo se primenjuje na nove poruke u „Dolaznim“"
+  },
+  "Имя папки не может быть пустым": {
+    "en": "Folder name cannot be empty",
+    "sr": "Naziv fascikle ne može biti prazan"
+  },
+  "Имя папки не должно содержать пустых частей": {
+    "en": "Folder name must not contain empty parts",
+    "sr": "Naziv fascikle ne sme sadržati prazne delove"
+  },
+  "Имя папки содержит недопустимые символы": {
+    "en": "Folder name contains invalid characters",
+    "sr": "Naziv fascikle sadrži nedozvoljene znake"
+  },
+  "Слишком длинное имя папки": {
+    "en": "Folder name is too long",
+    "sr": "Naziv fascikle je previše dug"
+  },
+  "Нельзя создать папку INBOX": {
+    "en": "Cannot create an INBOX folder",
+    "sr": "Nije moguće napraviti fasciklu INBOX"
+  },
+  "Папка с таким именем уже есть": {
+    "en": "A folder with this name already exists",
+    "sr": "Fascikla sa ovim nazivom već postoji"
+  },
+  "Не указан ящик правила": {
+    "en": "Rule account is not specified",
+    "sr": "Nalog za pravilo nije naveden"
+  },
+  "Неизвестное условие правила": {
+    "en": "Unknown rule condition",
+    "sr": "Nepoznat uslov pravila"
+  },
+  "Значение правила не может быть пустым": {
+    "en": "Rule value cannot be empty",
+    "sr": "Vrednost pravila ne može biti prazna"
+  },
+  "Некорректное значение правила": {
+    "en": "Invalid rule value",
+    "sr": "Neispravna vrednost pravila"
+  },
+  "Неизвестная папка назначения": {
+    "en": "Unknown destination folder",
+    "sr": "Nepoznata odredišna fascikla"
+  },
+  "Недопустимая папка назначения": {
+    "en": "Invalid destination folder",
+    "sr": "Nedozvoljena odredišna fascikla"
+  },
+  "Правило не найдено": {
+    "en": "Rule not found",
+    "sr": "Pravilo nije pronađeno"
+  },
+  "не удалось создать папку: {error}": {
+    "en": "Failed to create folder: {error}",
+    "sr": "Nije uspelo pravljenje fascikle: {error}"
+  },
+  "Выберите папку": {
+    "en": "Choose a folder",
+    "sr": "Izaberi fasciklu"
   }
 }
