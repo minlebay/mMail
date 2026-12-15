@@ -2600,6 +2600,7 @@ dependencies = [
  "futures",
  "getrandom 0.4.3",
  "gtk",
+ "image",
  "lettre",
  "libc",
  "lol_html",

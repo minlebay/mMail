@@ -30,6 +30,7 @@ mod update;
 mod window_pins;
 mod window_state;
 mod translation;
+mod tray_icon;
 
 use tauri::webview::NewWindowResponse;
 use tauri::window::Color;

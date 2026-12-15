@@ -1,7 +1,9 @@
 //! Значок в трее (StatusNotifierItem): меню, отметка непрочитанных, режимы «панель / трей».
 //! На Linux значок не получает кликов — всё через меню (KDE открывает его и по левому клику).
 
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::Mutex;
+use std::time::Duration;
 
 use tauri::image::Image;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
@@ -10,6 +12,7 @@ use tauri::{AppHandle, Listener, Manager, Wry};
 
 use crate::config::{ConfigStore, TrayMode};
 use crate::store::{Scope, Store};
+use crate::tray_icon::{self, Style};
 
 const TRAY_ID: &str = "main";
 /// Значки: (обычный, с меткой непрочитанных).
@@ -24,8 +27,13 @@ const MONO_DARK: (&[u8], &[u8]) =
 pub struct TrayState {
     unread_item: Mutex<Option<MenuItem<Wry>>>,
     localized_items: Mutex<Vec<(MenuItem<Wry>, &'static str)>>,
-    /// Что сейчас показано: число непрочитанных и картинка; `None` — ещё ничего.
-    shown: Mutex<Option<(usize, usize)>>,
+    /// Что сейчас показано: число непрочитанных, стиль, прогресс загрузки и фаза анимации;
+    /// `None` — ещё ничего.
+    shown: Mutex<Option<(usize, u8, Option<u8>, u8)>>,
+    /// Процент скачиваемого обновления; `None` — сейчас ничего не скачивается.
+    download: Mutex<Option<u8>>,
+    anim_phase: AtomicU8,
+    anim_running: AtomicBool,
 }
 
 pub fn init(app: &AppHandle) -> tauri::Result<()> {
@@ -126,24 +134,83 @@ pub fn show_main(app: &AppHandle) {
     }
 }
 
-/// Значок с меткой и пункт меню, если число непрочитанных во «Входящих» изменилось.
+/// Показывает скачивание обновления прямо на значке трея: кольцо вокруг письма заполняется
+/// по проценту, по нему бежит анимированная искра. `None` — вернуть обычный значок.
+pub fn set_download_progress(app: &AppHandle, percent: Option<u8>) {
+    let state = app.state::<TrayState>();
+    *state.download.lock().unwrap() = percent.map(|p| p.min(100));
+    if percent.is_some() {
+        if !state.anim_running.swap(true, Ordering::SeqCst) {
+            spawn_animator(app.clone());
+        }
+    } else {
+        state.anim_phase.store(0, Ordering::Relaxed);
+    }
+    update_unread(app);
+}
+
+fn spawn_animator(app: AppHandle) {
+    tauri::async_runtime::spawn(async move {
+        loop {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            let state = app.state::<TrayState>();
+            let download = state.download.lock().unwrap();
+            if download.is_none() {
+                // Флаг сбрасывается под тем же замком: новый старт загрузки не потеряет анимацию.
+                state.anim_running.store(false, Ordering::SeqCst);
+                drop(download);
+                break;
+            }
+            let next = (state.anim_phase.load(Ordering::Relaxed) + 1) % tray_icon::PROGRESS_FRAMES;
+            state.anim_phase.store(next, Ordering::Relaxed);
+            drop(download);
+            update_unread(&app);
+        }
+    });
+}
+
+fn icon_set(app: &AppHandle) -> ((&'static [u8], &'static [u8]), Style) {
+    let style = match app.state::<ConfigStore>().get().tray_icon.as_deref() {
+        Some("light") => Style::Light,
+        Some("dark") => Style::Dark,
+        Some("auto") if dark_panel() => Style::Light,
+        Some("auto") => Style::Dark,
+        _ => Style::Color,
+    };
+    let set = match style {
+        Style::Color => COLOR,
+        Style::Light => MONO_LIGHT,
+        Style::Dark => MONO_DARK,
+    };
+    (set, style)
+}
+
+/// Значок с меткой и пункт меню, если число непрочитанных или состояние загрузки изменилось.
 fn update_unread(app: &AppHandle) {
     let Some(tray) = app.tray_by_id(TRAY_ID) else { return };
     let count = app.state::<Store>().unread(Scope::All, "inbox");
-    let set = match app.state::<ConfigStore>().get().tray_icon.as_deref() {
-        Some("light") => MONO_LIGHT,
-        Some("dark") => MONO_DARK,
-        Some("auto") if dark_panel() => MONO_LIGHT,
-        Some("auto") => MONO_DARK,
-        _ => COLOR,
+    let (set, style) = icon_set(app);
+    let state = app.state::<TrayState>();
+    let progress = *state.download.lock().unwrap();
+    let phase = state.anim_phase.load(Ordering::Relaxed) % tray_icon::PROGRESS_FRAMES;
+    let style_id = match style {
+        Style::Color => 0,
+        Style::Light => 1,
+        Style::Dark => 2,
     };
     let icon = if count > 0 { set.1 } else { set.0 };
-    let state = app.state::<TrayState>();
-    let key = (count, icon.as_ptr() as usize);
+    let key = (count, style_id, progress, if progress.is_some() { phase } else { 0 });
     if state.shown.lock().unwrap().replace(key) == Some(key) {
         return;
     }
-    if let Ok(image) = Image::from_bytes(icon) {
+    let image = match progress {
+        Some(percent) => match tray_icon::progress_frame(icon, style, percent, phase) {
+            Some(rgba) => Some(Image::new_owned(rgba, tray_icon::SIZE, tray_icon::SIZE)),
+            None => Image::from_bytes(icon).ok(),
+        },
+        None => Image::from_bytes(icon).ok(),
+    };
+    if let Some(image) = image {
         let _ = tray.set_icon(Some(image));
     }
     let item = state.unread_item.lock().unwrap().clone();

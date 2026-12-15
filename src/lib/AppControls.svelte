@@ -10,6 +10,7 @@
     oncheck,
     onsettings,
     update = null,
+    updateNotice = '',
     updateChecking = false,
     updateInstalling = false,
     oncheckupdate = null,
@@ -41,6 +42,15 @@
 <svelte:window onpointerdown={outside} />
 
 <div class="wrap" bind:this={root}>
+  {#if update?.available || updateNotice}
+    <div class="update-status" class:available={update?.available} role="status">
+      {#if update?.available}
+        {$t("Доступно обновление {version}", { version: update.latestVersion })}
+      {:else}
+        {$t(updateNotice)}
+      {/if}
+    </div>
+  {/if}
   {#if update?.available}
     <button
       class="update-banner"
@@ -103,6 +113,20 @@
     display: flex;
     align-items: center;
     gap: 8px;
+  }
+
+  .update-status {
+    padding: 5px 8px;
+    border-radius: 8px;
+    background: rgba(var(--ink), 0.06);
+    color: var(--muted);
+    font-size: 11.5px;
+    line-height: 1.35;
+    text-align: center;
+  }
+  .update-status.available {
+    background: var(--accent-soft);
+    color: var(--text);
   }
 
   .update-banner {

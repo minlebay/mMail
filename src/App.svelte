@@ -100,20 +100,29 @@
   let sync = $state({ state: 'busy', message: 'Подключение…' });
 
   // Обновления: ядро проверяет их само раз в полчаса и шлёт сигнал update-changed.
+  // Результат проверки показываем прямо над кнопкой в панели, а не всплывашкой по центру.
   let update = $state(null);
+  let updateNotice = $state('');
   let updateChecking = $state(false);
   let updateInstalling = $state(false);
-  const refreshUpdate = () => updateStatus().then((s) => (update = s)).catch(() => {});
+  const refreshUpdate = () =>
+    updateStatus()
+      .then((status) => {
+        update = status;
+        if (status.available) updateNotice = '';
+      })
+      .catch(() => {});
   refreshUpdate();
   async function checkForUpdates() {
     if (updateChecking || updateInstalling) return;
     updateChecking = true;
+    updateNotice = '';
     try {
       const status = await checkUpdate();
       update = status;
-      if (!status.available) showToast(`Установлена последняя версия (${status.currentVersion})`);
+      if (!status.available) updateNotice = `Установлена последняя версия (${status.currentVersion})`;
     } catch (e) {
-      showToast(String(e));
+      updateNotice = String(e);
     } finally {
       updateChecking = false;
     }
@@ -121,11 +130,12 @@
   async function startUpdate() {
     if (updateInstalling) return;
     updateInstalling = true;
+    updateNotice = '';
     try {
       await installUpdate();
     } catch (e) {
       updateInstalling = false;
-      showToast(String(e));
+      updateNotice = String(e);
     }
   }
 
@@ -344,6 +354,7 @@
     oncheck={() => checkMail().catch((e) => showToast(String(e)))}
     onsettings={openSettings}
     {update}
+    {updateNotice}
     {updateChecking}
     {updateInstalling}
     oncheckupdate={checkForUpdates}

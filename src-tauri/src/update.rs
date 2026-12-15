@@ -281,7 +281,20 @@ fn create_temp_dir() -> Result<PathBuf, String> {
     Ok(dir)
 }
 
-fn download_into(url: &str, token: Option<&str>, path: &Path, asset: &ReadyUpdate) -> Result<(), String> {
+fn progress_percent(done: u64, total: u64) -> u8 {
+    if total == 0 {
+        return 0;
+    }
+    ((done.min(total) * 100) / total) as u8
+}
+
+fn download_into(
+    url: &str,
+    token: Option<&str>,
+    path: &Path,
+    asset: &ReadyUpdate,
+    on_progress: &mut dyn FnMut(u8),
+) -> Result<(), String> {
     let agent = remote::public_agent(Duration::from_secs(300), "mMail");
     let mut current = Url::parse(url).map_err(|_| "некорректная ссылка на обновление")?;
     for _ in 0..=MAX_REDIRECTS {
@@ -337,6 +350,7 @@ fn download_into(url: &str, token: Option<&str>, path: &Path, asset: &ReadyUpdat
             .map_err(|e| format!("не удалось создать файл обновления: {e}"))?;
         let mut hasher = Sha256::new();
         let mut total = 0u64;
+        let mut last_percent = u8::MAX;
         let mut buffer = [0u8; 64 * 1024];
         loop {
             let read = reader
@@ -352,6 +366,11 @@ fn download_into(url: &str, token: Option<&str>, path: &Path, asset: &ReadyUpdat
             file.write_all(&buffer[..read])
                 .map_err(|e| format!("не удалось записать обновление: {e}"))?;
             hasher.update(&buffer[..read]);
+            let percent = progress_percent(total, asset.size);
+            if percent != last_percent {
+                last_percent = percent;
+                on_progress(percent);
+            }
         }
         file.sync_all()
             .map_err(|e| format!("не удалось сохранить обновление: {e}"))?;
@@ -367,10 +386,15 @@ fn download_into(url: &str, token: Option<&str>, path: &Path, asset: &ReadyUpdat
     Err("слишком много перенаправлений при загрузке обновления".into())
 }
 
-fn download_and_prepare(asset: &ReadyUpdate, token: Option<&str>) -> Result<(PathBuf, PathBuf), String> {
+fn download_and_prepare(
+    asset: &ReadyUpdate,
+    token: Option<&str>,
+    on_progress: &mut dyn FnMut(u8),
+) -> Result<(PathBuf, PathBuf), String> {
     let dir = create_temp_dir()?;
     let deb = dir.join(format!("mMail_{}_amd64.deb", asset.version));
-    match download_into(&asset.url, token, &deb, asset) {
+    on_progress(0);
+    match download_into(&asset.url, token, &deb, asset, on_progress) {
         Ok(()) => Ok((dir, deb)),
         Err(error) => {
             let _ = fs::remove_dir_all(&dir);
@@ -488,8 +512,15 @@ pub async fn install_update(app: AppHandle) -> Result<(), String> {
         let apt_get = find_tool(&["/usr/bin/apt-get", "/bin/apt-get"], "не найден apt-get")?;
         let binary = relaunch_binary();
         let token = github_token();
+        let app_progress = app.clone();
         let prepared = tauri::async_runtime::spawn_blocking(move || {
-            download_and_prepare(&ready, token.as_ref().map(|t| t.as_str()))
+            let mut last_percent = u8::MAX;
+            download_and_prepare(&ready, token.as_ref().map(|t| t.as_str()), &mut |percent| {
+                if percent != last_percent {
+                    last_percent = percent;
+                    crate::tray::set_download_progress(&app_progress, Some(percent));
+                }
+            })
         })
         .await
         .map_err(|e| e.to_string())??;
@@ -519,6 +550,7 @@ pub async fn install_update(app: AppHandle) -> Result<(), String> {
     }
     .await;
     if result.is_err() {
+        crate::tray::set_download_progress(&app, None);
         app.state::<UpdateState>().installing.store(false, Ordering::SeqCst);
     }
     result
@@ -609,6 +641,15 @@ mod tests {
         let mut bad = release("v0.1.24", "mMail_0.1.24_amd64.deb", 1234, Some(&digest));
         bad.assets[0].url = "https://evil.example/mMail.deb".into();
         assert!(select_update(&bad, "0.1.23").is_err(), "ссылка не из GitHub Releases");
+    }
+
+    #[test]
+    fn download_progress_is_bounded_percent() {
+        assert_eq!(progress_percent(0, 100), 0);
+        assert_eq!(progress_percent(50, 100), 50);
+        assert_eq!(progress_percent(100, 100), 100);
+        assert_eq!(progress_percent(200, 100), 100);
+        assert_eq!(progress_percent(1, 0), 0);
     }
 
     #[test]
