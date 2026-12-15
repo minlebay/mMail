@@ -29,16 +29,22 @@
   let updateInfo = $state(null);
   let updateChecking = $state(false);
   let updateNotice = $state('');
+  let updateNoticeTimer = null;
+  function showUpdateNotice(text) {
+    clearTimeout(updateNoticeTimer);
+    updateNotice = text;
+    if (text) updateNoticeTimer = setTimeout(() => (updateNotice = ''), 4000);
+  }
   updateStatus().then((status) => (updateInfo = status)).catch(() => {});
   async function checkUpdates() {
     if (updateChecking) return;
     updateChecking = true;
-    updateNotice = '';
+    showUpdateNotice('');
     try {
       updateInfo = await checkUpdate();
-      if (!updateInfo.available) updateNotice = `Установлена последняя версия (${updateInfo.currentVersion})`;
+      if (!updateInfo.available) showUpdateNotice(`Установлена последняя версия (${updateInfo.currentVersion})`);
     } catch (error) {
-      updateNotice = String(error);
+      showUpdateNotice(String(error));
     } finally {
       updateChecking = false;
     }

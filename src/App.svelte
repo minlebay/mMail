@@ -103,26 +103,33 @@
   // Результат проверки показываем прямо над кнопкой в панели, а не всплывашкой по центру.
   let update = $state(null);
   let updateNotice = $state('');
+  let updateNoticeTimer = null;
   let updateChecking = $state(false);
   let updateInstalling = $state(false);
+  // Разовая подсказка («последняя версия», ошибка) исчезает сама; «доступно обновление» остаётся, пока есть кнопка.
+  function showUpdateNotice(text) {
+    clearTimeout(updateNoticeTimer);
+    updateNotice = text;
+    if (text) updateNoticeTimer = setTimeout(() => (updateNotice = ''), 4000);
+  }
   const refreshUpdate = () =>
     updateStatus()
       .then((status) => {
         update = status;
-        if (status.available) updateNotice = '';
+        if (status.available) showUpdateNotice('');
       })
       .catch(() => {});
   refreshUpdate();
   async function checkForUpdates() {
     if (updateChecking || updateInstalling) return;
     updateChecking = true;
-    updateNotice = '';
+    showUpdateNotice('');
     try {
       const status = await checkUpdate();
       update = status;
-      if (!status.available) updateNotice = `Установлена последняя версия (${status.currentVersion})`;
+      if (!status.available) showUpdateNotice(`Установлена последняя версия (${status.currentVersion})`);
     } catch (e) {
-      updateNotice = String(e);
+      showUpdateNotice(String(e));
     } finally {
       updateChecking = false;
     }
@@ -130,12 +137,12 @@
   async function startUpdate() {
     if (updateInstalling) return;
     updateInstalling = true;
-    updateNotice = '';
+    showUpdateNotice('');
     try {
       await installUpdate();
     } catch (e) {
       updateInstalling = false;
-      updateNotice = String(e);
+      showUpdateNotice(String(e));
     }
   }
 
