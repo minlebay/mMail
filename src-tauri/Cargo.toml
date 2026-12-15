@@ -44,9 +44,11 @@ image = { version = "0.25", default-features = false, features = ["png"] }
 libc = "0.2"
 
 [profile.release]
+# Thin LTO и несколько codegen-units собираются в разы быстрее, чем fat LTO с одним юнитом:
+# для настольного клиента разница в скорости почти незаметна, а релизный пакет собирается минуты, а не десять.
 opt-level = 3
-lto = true
-codegen-units = 1
+lto = "thin"
+codegen-units = 8
 panic = "abort"
 strip = true
 
