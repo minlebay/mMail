@@ -16,7 +16,7 @@
   import { applyTheme, isDark, DEFAULT_THEME, DEFAULT_OPACITY } from './lib/themes.js';
   import { getCurrentWindow } from '@tauri-apps/api/window';
   import { listen } from '@tauri-apps/api/event';
-  import { listFolders, syncStatus, getAppearance, setZoom, openSettings, checkMail, openCompose as openComposeWindow, openMessageRequest } from './lib/api.js';
+  import { listFolders, syncStatus, getAppearance, setZoom, openSettings, checkMail, updateStatus, checkUpdate, installUpdate, openCompose as openComposeWindow, openMessageRequest } from './lib/api.js';
   import { googleStatus, calendarList, calendarSetVisible, calendarEvents, calendarSaveEvent, calendarDeleteEvent } from './lib/api.js';
   import { setMenuErrorHandler } from './lib/contextMenu.js';
 
@@ -99,6 +99,36 @@
   let version = $state(0);
   let sync = $state({ state: 'busy', message: 'Подключение…' });
 
+  // Обновления: ядро проверяет их само раз в полчаса и шлёт сигнал update-changed.
+  let update = $state(null);
+  let updateChecking = $state(false);
+  let updateInstalling = $state(false);
+  const refreshUpdate = () => updateStatus().then((s) => (update = s)).catch(() => {});
+  refreshUpdate();
+  async function checkForUpdates() {
+    if (updateChecking || updateInstalling) return;
+    updateChecking = true;
+    try {
+      const status = await checkUpdate();
+      update = status;
+      if (!status.available) showToast(`Установлена последняя версия (${status.currentVersion})`);
+    } catch (e) {
+      showToast(String(e));
+    } finally {
+      updateChecking = false;
+    }
+  }
+  async function startUpdate() {
+    if (updateInstalling) return;
+    updateInstalling = true;
+    try {
+      await installUpdate();
+    } catch (e) {
+      updateInstalling = false;
+      showToast(String(e));
+    }
+  }
+
   const refreshFolders = () =>
     listFolders().then((g) => {
       groups = g;
@@ -145,6 +175,7 @@
         calView = 'day';
       }),
       listen('operation-error', (e) => showToast(String(e.payload))),
+      listen('update-changed', refreshUpdate),
       // Удалённое письмо больше не показываем в просмотре.
       listen('message-trashed', (e) => {
         if (selectedId === e.payload) selectedId = null;
@@ -307,7 +338,17 @@
 {/snippet}
 
 {#snippet appControls()}
-  <AppControls {zoom} onzoom={changeZoom} oncheck={() => checkMail().catch((e) => showToast(String(e)))} onsettings={openSettings} />
+  <AppControls
+    {zoom}
+    onzoom={changeZoom}
+    oncheck={() => checkMail().catch((e) => showToast(String(e)))}
+    onsettings={openSettings}
+    {update}
+    {updateChecking}
+    {updateInstalling}
+    oncheckupdate={checkForUpdates}
+    onupdate={startUpdate}
+  />
 {/snippet}
 
 {#snippet calendarSidebar()}

@@ -149,16 +149,22 @@ impl Resolver for PublicOnly {
     }
 }
 
-fn agent() -> ureq::Agent {
+/// Агент без доступа в локальную сеть. Редиректы обрабатывает вызывающий код,
+/// чтобы не отдать заголовок Authorization чужому хосту.
+pub(crate) fn public_agent(timeout: Duration, user_agent: &str) -> ureq::Agent {
     let config = ureq::Agent::config_builder()
-        .timeout_global(Some(Duration::from_secs(10)))
+        .timeout_global(Some(timeout))
         .max_redirects(0)
         .http_status_as_error(false)
-        .user_agent("Mozilla/5.0")
+        .user_agent(user_agent)
         // Через прокси резолвер видел бы адрес прокси, а не сайта — проверка потеряла бы смысл.
         .proxy(None)
         .build();
     ureq::Agent::with_parts(config, DefaultConnector::default(), PublicOnly::default())
+}
+
+fn agent() -> ureq::Agent {
+    public_agent(Duration::from_secs(10), "Mozilla/5.0")
 }
 
 fn fetch_image(url: &str) -> Option<String> {

@@ -1,0 +1,52 @@
+name: release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  deb:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev build-essential pkg-config
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - name: Install JS dependencies
+        run: npm ci
+      - name: Tests
+        run: |
+          npm test
+          cargo test --locked --manifest-path src-tauri/Cargo.toml
+      - name: Check tag matches app version
+        run: |
+          version=$(node -p "require('./src-tauri/tauri.conf.json').version")
+          test "v$version" = "$GITHUB_REF_NAME" || { echo "Тег $GITHUB_REF_NAME не совпадает с версией $version"; exit 1; }
+      - name: Build .deb
+        run: scripts/build-deb.sh
+      - name: Checksums
+        run: |
+          version=$(node -p "require('./src-tauri/tauri.conf.json').version")
+          cd dist-deb
+          sha256sum "mMail_${version}_amd64.deb" > "mMail_${version}_amd64.deb.sha256"
+          cat "mMail_${version}_amd64.deb.sha256"
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(node -p "require('./src-tauri/tauri.conf.json').version")
+          gh release create "$GITHUB_REF_NAME" \
+            "dist-deb/mMail_${version}_amd64.deb" \
+            "dist-deb/mMail_${version}_amd64.deb.sha256" \
+            --title "mMail ${version}" \
+            --generate-notes

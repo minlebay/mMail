@@ -55,7 +55,7 @@ test('sensitive window events carry only a signal', () => {
       assert.ok(!new RegExp(`\\.emit\\(\\s*"${event}"`).test(src), `${file}: ${event} не должен рассылаться всем`);
     }
   }
-  const commands = ['allow-pending-link', 'allow-mail-link-hover', 'allow-open-message-request', 'allow-translate-selection-request'];
+  const commands = ['allow-pending-link', 'allow-mail-link-hover', 'allow-open-message-request', 'allow-translate-selection-request', 'allow-install-update'];
   const main = json('src-tauri/capabilities/default.json').permissions;
   for (const p of commands) assert.ok(main.includes(p), p);
   for (const name of ['compose', 'settings']) {
@@ -68,6 +68,7 @@ test('sensitive window events carry only a signal', () => {
     ['src/lib/Reader.svelte', 'mail-link-hover'],
     ['src/App.svelte', 'open-message'],
     ['src/lib/TranslationDialog.svelte', 'translate-selection'],
+    ['src/App.svelte', 'update-changed'],
   ]) {
     const line = read(file).match(new RegExp(`listen\\('${event}'[^\\n]*`))?.[0];
     assert.ok(line, `${file}: нет подписки на ${event}`);
@@ -101,6 +102,16 @@ test('pasted and dropped HTML in compose goes through the core sanitizer', () =>
   assert.match(compose, /ondrop=\{onDrop\}/, 'drop должен перехватываться');
   assert.match(compose, /insertSanitized\(html,/, 'HTML должен идти через общий sanitizer');
   assert.match(compose, /cleanComposeHtml\(html\)/, 'ядро чистит HTML тем же фильтром, что и письма');
+});
+
+test('updates verify the package and install through polkit, not a shell plugin', () => {
+  const source = read('src-tauri/src/update.rs');
+  assert.match(source, /https:\/\/api\.github\.com\/repos\/minlebay\/mMail\/releases\/latest/);
+  assert.match(source, /Sha256::new\(\)/);
+  assert.match(source, /pkexec/);
+  assert.match(source, /apt-get/);
+  const { permissions } = json('src-tauri/capabilities/default.json');
+  for (const p of permissions) assert.ok(!/^(shell|fs|http|opener|process):/.test(p), p);
 });
 
 test('no secrets in tracked files', () => {

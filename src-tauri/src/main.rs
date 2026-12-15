@@ -26,6 +26,7 @@ mod smtp;
 mod store;
 mod text;
 mod tray;
+mod update;
 mod window_pins;
 mod window_state;
 mod translation;
@@ -55,6 +56,7 @@ fn main() {
         .manage(tray::TrayState::default())
         .manage(window_pins::PinState::default())
         .manage(google::Google::default())
+        .manage(update::UpdateState::default())
         // Второй запуск не создаёт копию, а передаёт аргументы работающему mMail (D-Bus):
         // без аргументов — показать окно, `-compose …` / `mailto:…` — открыть новое письмо.
         .plugin(tauri_plugin_single_instance::init(|app, argv, cwd| match cli::parse(&argv, std::path::Path::new(&cwd)) {
@@ -89,6 +91,9 @@ fn main() {
             commands::set_calendar_full_titles,
             commands::set_soft_mail_edges,
             commands::check_mail,
+            update::update_status,
+            update::check_update,
+            update::install_update,
             mailview::mail_view_load,
             mailview::mail_view_visible,
             mailview::mail_view_bounds,
@@ -171,6 +176,7 @@ fn main() {
             }
             tauri::async_runtime::spawn(imap::start(app.handle().clone()));
             tauri::async_runtime::spawn(notify::reminders_loop(app.handle().clone()));
+            tauri::async_runtime::spawn(update::auto_check_loop(app.handle().clone()));
             Ok(())
         })
         .run(tauri::generate_context!())

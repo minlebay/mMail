@@ -2,8 +2,19 @@
   import { t } from './i18n.js';
   import Icon from './Icon.svelte';
 
-  // Низ боковой панели (почта и календарь): настройки, проверить почту; масштаб интерфейса — у правого края.
-  let { zoom, onzoom, oncheck, onsettings } = $props();
+  // Низ боковой панели (почта и календарь): настройки, проверить почту и обновления;
+  // масштаб интерфейса — у правого края.
+  let {
+    zoom,
+    onzoom,
+    oncheck,
+    onsettings,
+    update = null,
+    updateChecking = false,
+    updateInstalling = false,
+    oncheckupdate = null,
+    onupdate = null,
+  } = $props();
 
   let zoomOpen = $state(false);
   let root = $state();
@@ -29,39 +40,94 @@
 
 <svelte:window onpointerdown={outside} />
 
-<div class="controls" bind:this={root}>
-  {#if zoomOpen}
-    <div class="popover">
-      <button class="step" aria-label={$t("Уменьшить")} onclick={() => onzoom(zoom - 0.1)}>−</button>
-      <input
-        type="range"
-        min="0.5"
-        max="2"
-        step="0.05"
-        value={zoom}
-        oninput={(e) => onzoom(Number(e.currentTarget.value))}
-        aria-label={$t("Масштаб")}
-      />
-      <button class="step" aria-label={$t("Увеличить")} onclick={() => onzoom(zoom + 0.1)}>+</button>
-    </div>
+<div class="wrap" bind:this={root}>
+  {#if update?.available}
+    <button
+      class="update-banner"
+      disabled={updateInstalling}
+      title={$t("Обновить до {version}", { version: update.latestVersion })}
+      onclick={() => onupdate?.()}
+    >
+      <Icon name="download" size={14} />
+      <span>{updateInstalling ? $t("Скачиваю…") : $t("Обновить до {version}", { version: update.latestVersion })}</span>
+    </button>
   {/if}
-  <button class="ctl" aria-label={$t("Настройки")} title={$t("Настройки")} onclick={onsettings}>
-    <Icon name="settings" size={14} />
-  </button>
-  <button class="ctl" class:spinning={checking} aria-label={$t("Проверить почту")} title={$t("Проверить почту")} disabled={checking} onclick={check}>
-    <Icon name="refresh" size={14} />
-  </button>
-  <button class="pill" class:active={zoomOpen} title={$t("Масштаб (Ctrl +/−/0)")} onclick={() => (zoomOpen = !zoomOpen)}>{percent(zoom)}</button>
+  <div class="controls">
+    {#if zoomOpen}
+      <div class="popover">
+        <button class="step" aria-label={$t("Уменьшить")} onclick={() => onzoom(zoom - 0.1)}>−</button>
+        <input
+          type="range"
+          min="0.5"
+          max="2"
+          step="0.05"
+          value={zoom}
+          oninput={(e) => onzoom(Number(e.currentTarget.value))}
+          aria-label={$t("Масштаб")}
+        />
+        <button class="step" aria-label={$t("Увеличить")} onclick={() => onzoom(zoom + 0.1)}>+</button>
+      </div>
+    {/if}
+    <button class="ctl" aria-label={$t("Настройки")} title={$t("Настройки")} onclick={onsettings}>
+      <Icon name="settings" size={14} />
+    </button>
+    <button class="ctl" class:spinning={checking} aria-label={$t("Проверить почту")} title={$t("Проверить почту")} disabled={checking} onclick={check}>
+      <Icon name="refresh" size={14} />
+    </button>
+    <button
+      class="ctl update"
+      class:accent={update?.available}
+      class:spinning={updateChecking}
+      aria-label={update?.available ? $t("Доступно обновление {version}", { version: update.latestVersion }) : $t("Проверить обновления")}
+      title={update?.available ? $t("Доступно обновление {version}", { version: update.latestVersion }) : $t("Проверить обновления")}
+      disabled={updateChecking || updateInstalling}
+      onclick={() => oncheckupdate?.()}
+    >
+      <Icon name="update" size={14} />
+    </button>
+    <button class="pill" class:active={zoomOpen} title={$t("Масштаб (Ctrl +/−/0)")} onclick={() => (zoomOpen = !zoomOpen)}>{percent(zoom)}</button>
+  </div>
 </div>
 
 <style>
-  .controls {
+  .wrap {
     position: relative;
     flex: none;
     margin-top: auto;
     display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .controls {
+    display: flex;
     align-items: center;
     gap: 8px;
+  }
+
+  .update-banner {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    height: 30px;
+    padding: 0 10px;
+    border-radius: 9px;
+    background: var(--accent-strong);
+    color: #fff;
+    font-size: 12.5px;
+    font-weight: 500;
+    white-space: nowrap;
+  }
+  .update-banner span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .update-banner:hover {
+    filter: brightness(1.12);
+  }
+  .update-banner:disabled {
+    opacity: 0.75;
   }
 
   .ctl {
@@ -77,6 +143,13 @@
   .pill:hover,
   .pill.active {
     background: rgba(var(--ink), 0.22);
+  }
+  .ctl.accent {
+    background: var(--accent-strong);
+    color: #fff;
+  }
+  .ctl.accent:hover {
+    background: var(--accent);
   }
   .ctl.spinning :global(svg) {
     animation: spin 0.7s linear infinite;
@@ -100,7 +173,7 @@
   /* Над кнопками и в ширину панели: шире она не может — панель обрезает края. */
   .popover {
     position: absolute;
-    bottom: 36px;
+    bottom: calc(100% + 8px);
     left: 0;
     right: 0;
     z-index: 21;

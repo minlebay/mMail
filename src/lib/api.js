@@ -53,6 +53,10 @@ export const setCalendarView = (view) => invoke('set_calendar_view', { view });
 export const setCalendarFullTitles = (full) => invoke('set_calendar_full_titles', { full });
 export const setSoftMailEdges = (soft) => invoke('set_soft_mail_edges', { soft });
 export const checkMail = () => invoke('check_mail');
+// Обновления из GitHub Releases: статус, ручная проверка и установка с перезапуском.
+export const updateStatus = () => invoke('update_status');
+export const checkUpdate = () => invoke('check_update');
+export const installUpdate = () => invoke('install_update');
 export const mailViewLoad = (html) => invoke('mail_view_load', { html });
 export const mailViewVisible = (visible) => invoke('mail_view_visible', { visible });
 export const mailViewBounds = (x, y, width, height) => invoke('mail_view_bounds', { x, y, width, height });

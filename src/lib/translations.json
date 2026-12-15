@@ -1346,5 +1346,25 @@
   "Нет календаря, доступного для записи": {
     "en": "No calendar available for writing",
     "sr": "Nema kalendara dostupnog za upis"
+  },
+  "Проверить обновления": {
+    "en": "Check for updates",
+    "sr": "Proveri ažuriranja"
+  },
+  "Обновить до {version}": {
+    "en": "Update to {version}",
+    "sr": "Ažuriraj na {version}"
+  },
+  "Скачиваю…": {
+    "en": "Downloading…",
+    "sr": "Preuzimanje…"
+  },
+  "Доступно обновление {version}": {
+    "en": "Update {version} is available",
+    "sr": "Dostupno je ažuriranje {version}"
+  },
+  "Установлена последняя версия ({version})": {
+    "en": "You have the latest version ({version})",
+    "sr": "Instalirana je najnovija verzija ({version})"
   }
 }

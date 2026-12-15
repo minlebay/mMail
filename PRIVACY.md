@@ -23,6 +23,13 @@ mMail — настольный почтовый клиент с календар
 **Перевод.** Текст письма отправляется в Google Translate только по явному действию пользователя
 («Перевести»).
 
+**Обновления.** mMail периодически (раз в 30 минут) и по кнопке запрашивает у GitHub
+(`api.github.com`) информацию о последнем релизе репозитория `minlebay/mMail`, чтобы узнать
+номер новой версии. Если в окружении доступен токен (`GITHUB_TOKEN`, `GH_TOKEN` или
+`gh auth token`), запрос авторизован им; сам токен не сохраняется в настройках mMail. При
+нажатии «Обновить» mMail скачивает `.deb` из этого релиза с GitHub и проверяет его SHA-256;
+вместе с запросом GitHub видит IP-адрес и время, как при любом обращении к сайту.
+
 **Командная строка.** Команды `mmail accounts`, `folders`, `list`, `search`, `read`, `attachments` и
 `save-attachment` открывают кэш писем только на чтение и не запускают графическое окно. Если
 исходника письма нет в кэше, `attachments` и `save-attachment` скачивают его с IMAP через `EXAMINE`
@@ -62,6 +69,13 @@ Referer are sent, and access to the local network is blocked.
 
 **Translation.** Message text is sent to Google Translate only on an explicit user action
 ("Translate").
+
+**Updates.** Periodically (every 30 minutes) and on demand, mMail asks GitHub
+(`api.github.com`) for the latest release of `minlebay/mMail` to learn the new version number.
+If a token is available in the environment (`GITHUB_TOKEN`, `GH_TOKEN` or `gh auth token`), the
+request is authorized with it; the token itself is not saved in mMail settings. When the user
+clicks "Update", mMail downloads the release `.deb` from GitHub and verifies its SHA-256; as with
+any website request, GitHub sees the IP address and time.
 
 **Command line.** `mmail accounts`, `folders`, `list`, `search` and `read` open the message cache
 read-only and do not start the GUI. Any process running as the same user can run these commands;
