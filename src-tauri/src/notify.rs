@@ -64,6 +64,23 @@ fn show(
     });
 }
 
+/// Короткое уведомление без действий — результат действия, у которого нет окна (например, проверка обновлений из трея).
+pub fn info(_app: &AppHandle, summary: &str, body: &str) {
+    let summary = plain(summary, 80);
+    let body = escape(&plain(body, 300));
+    std::thread::spawn(move || {
+        let mut n = Notification::new();
+        n.appname("mMail")
+            .icon("mmail")
+            .summary(&summary)
+            .body(&body)
+            .hint(Hint::DesktopEntry("mmail".into()));
+        if let Err(e) = n.show() {
+            eprintln!("mMail: уведомление не показано: {}", console_safe(&e.to_string()));
+        }
+    });
+}
+
 /// Ошибка в аргументах `mmail -compose …`: вызывающему по D-Bus ответить нечем, показываем человеку.
 pub fn cli_error(app: &AppHandle, error: &str) {
     eprintln!("mMail: командная строка: {}", console_safe(error));

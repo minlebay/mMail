@@ -524,6 +524,24 @@ pub async fn install_update(app: AppHandle) -> Result<(), String> {
     result
 }
 
+/// Пункт «Проверить обновления» в меню трея: проверить сейчас и показать результат.
+pub fn check_from_tray(app: AppHandle) {
+    tauri::async_runtime::spawn(async move {
+        match check_update(app.clone()).await {
+            Ok(status) if status.available => {
+                let handle = app.clone();
+                let _ = app.run_on_main_thread(move || crate::tray::show_main(&handle));
+            }
+            Ok(status) => {
+                let message = crate::i18n::text(&app, "Установлена последняя версия ({version})")
+                    .replace("{version}", &status.current_version);
+                crate::notify::info(&app, "mMail", &message);
+            }
+            Err(error) => crate::notify::info(&app, "mMail", &error),
+        }
+    });
+}
+
 /// Тихая проверка обновлений при запуске и раз в полчаса; ошибки сети не беспокоят пользователя.
 pub async fn auto_check_loop(app: AppHandle) {
     tokio::time::sleep(STARTUP_DELAY).await;

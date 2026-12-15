@@ -70,7 +70,13 @@ pub fn hides_on_close(app: &AppHandle) -> bool {
 
 fn create(app: &AppHandle) -> tauri::Result<()> {
     let unread = MenuItem::with_id(app, "unread", crate::i18n::text(app, "Нет непрочитанных"), false, None::<&str>)?;
-    let labels = [("show", "Открыть mMail"), ("compose", "Написать письмо"), ("settings", "Настройки"), ("quit", "Выйти")];
+    let labels = [
+        ("show", "Открыть mMail"),
+        ("compose", "Написать письмо"),
+        ("update", "Проверить обновления"),
+        ("settings", "Настройки"),
+        ("quit", "Выйти"),
+    ];
     let items = labels.iter().map(|(id, key)| MenuItem::with_id(app, *id, crate::i18n::text(app, key), true, None::<&str>)).collect::<tauri::Result<Vec<_>>>()?;
     let menu = Menu::with_items(
         app,
@@ -80,8 +86,9 @@ fn create(app: &AppHandle) -> tauri::Result<()> {
             &items[0],
             &items[1],
             &items[2],
-            &PredefinedMenuItem::separator(app)?,
             &items[3],
+            &PredefinedMenuItem::separator(app)?,
+            &items[4],
         ],
     )?;
     TrayIconBuilder::with_id(TRAY_ID)
@@ -96,6 +103,7 @@ fn create(app: &AppHandle) -> tauri::Result<()> {
                     eprintln!("mMail: окно письма не открылось: {e}");
                 }
             }
+            "update" => crate::update::check_from_tray(app.clone()),
             "settings" => {
                 if let Err(e) = crate::commands::open_settings(app.clone()) {
                     eprintln!("mMail: окно настроек не открылось: {e}");
