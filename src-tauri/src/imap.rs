@@ -1452,35 +1452,68 @@ impl Imap {
             return Err("Папка с таким именем уже есть".into());
         }
         let mut reader = conn.reader.lock().await;
-        if reader.is_none() {
-            let password = accounts::password(email).await?;
-            *reader = Some(connect(&conn.account, &password).await?);
+        let mut last_error = None;
+        for attempt in 0..2 {
+            if reader.is_none() {
+                let password = accounts::password(email).await?;
+                *reader = Some(connect(&conn.account, &password).await?);
+            }
+            let session = reader.as_mut().unwrap();
+            let created: Result<()> = async {
+                let mut existing: HashSet<String> = conn.list.lock().unwrap().iter().map(|f| f.server_name.clone()).collect();
+                let mut prefix = String::new();
+                for part in server_name.split(&delimiter) {
+                    if !prefix.is_empty() {
+                        prefix.push_str(&delimiter);
+                    }
+                    prefix.push_str(part);
+                    if existing.contains(&prefix) {
+                        continue;
+                    }
+                    session.create(&prefix).await?;
+                    existing.insert(prefix.clone());
+                }
+                Ok(())
+            }
+            .await;
+            match created {
+                Ok(()) => {
+                    last_error = None;
+                    break;
+                }
+                Err(e) => {
+                    *reader = None;
+                    last_error = Some(e.to_string());
+                    if attempt == 0 {
+                        eprintln!(
+                            "mMail: IMAP-сессия {} сброшена ({}), переподключаюсь",
+                            console_safe(email),
+                            console_safe(&e.to_string())
+                        );
+                        // Команда могла выполниться до обрыва: перечитываем список папок,
+                        // чтобы не создать уже готовую папку заново и увидеть созданные части пути.
+                        let password = accounts::password(email).await?;
+                        let mut fresh = connect(&conn.account, &password).await?;
+                        if let Ok((list, new_delimiter)) = discover_folders(&mut fresh).await {
+                            let done = list.iter().any(|f| f.server_name.eq_ignore_ascii_case(&server_name));
+                            *conn.list.lock().unwrap() = list;
+                            if let Some(delimiter) = new_delimiter {
+                                *conn.delimiter.lock().unwrap() = delimiter;
+                            }
+                            *reader = Some(fresh);
+                            if done {
+                                last_error = None;
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(error) = last_error {
+            return Err(format!("не удалось создать папку: {error}").into());
         }
         let session = reader.as_mut().unwrap();
-        let created: Result<()> = async {
-            let mut existing: HashSet<String> = conn.list.lock().unwrap().iter().map(|f| f.server_name.clone()).collect();
-            let mut prefix = String::new();
-            for part in server_name.split(&delimiter) {
-                if !prefix.is_empty() {
-                    prefix.push_str(&delimiter);
-                }
-                prefix.push_str(part);
-                if existing.contains(&prefix) {
-                    continue;
-                }
-                session
-                    .create(&prefix)
-                    .await
-                    .map_err(|e| format!("не удалось создать папку: {e}"))?;
-                existing.insert(prefix.clone());
-            }
-            Ok(())
-        }
-        .await;
-        if let Err(e) = created {
-            *reader = None;
-            return Err(e);
-        }
         let refreshed = discover_folders(session).await;
         if refreshed.is_err() {
             *reader = None;
