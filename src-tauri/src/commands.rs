@@ -534,7 +534,9 @@ pub fn set_zoom(window: tauri::WebviewWindow, scale: f64) -> Result<(), String> 
     if window.label() == "main" {
         crate::mailview::set_app_zoom(window.app_handle(), scale);
     }
-    window.set_zoom(scale).map_err(|e| e.to_string())
+    window.set_zoom(scale).map_err(|e| e.to_string())?;
+    crate::blur::set_corner_radius(&window, crate::scaled_corner_radius(scale));
+    Ok(())
 }
 
 /// Одно предупреждение на каждый реальный адрес, а не на каждую ссылку.

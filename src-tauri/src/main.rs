@@ -37,8 +37,14 @@ use tauri::webview::NewWindowResponse;
 use tauri::window::Color;
 use tauri::{AppHandle, Emitter, Manager, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
-/// Должен совпадать с border-radius у `.window` в App.svelte.
+/// Должен совпадать с border-radius у `.window` в App.svelte (в CSS-пикселях).
 const CORNER_RADIUS: i32 = 12;
+
+/// Радиус скругления для размытия KWin в логических пикселях окна: WebKit увеличивает
+/// CSS-пиксели на масштаб, поэтому без умножения угол размытия не совпадает со скруглением.
+fn scaled_corner_radius(zoom: f64) -> i32 {
+    (f64::from(CORNER_RADIUS) * zoom).round() as i32
+}
 
 fn main() {
     memory::limit_arenas();
@@ -216,7 +222,7 @@ pub(crate) fn finish_window(app: &AppHandle, window: &WebviewWindow) -> tauri::R
         crate::context_menu::install(&webview.inner(), handle, label);
     })?;
 
-    if let Err(e) = blur::enable(window, CORNER_RADIUS) {
+    if let Err(e) = blur::enable(window, scaled_corner_radius(zoom)) {
         eprintln!("mMail: размытие KWin недоступно: {e}");
     }
     window_pins::restore(app, window);
@@ -238,6 +244,14 @@ fn is_app_url(url: &Url) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn corner_radius_follows_zoom() {
+        assert_eq!(scaled_corner_radius(1.0), 12);
+        assert_eq!(scaled_corner_radius(1.2), 14);
+        assert_eq!(scaled_corner_radius(0.5), 6);
+        assert_eq!(scaled_corner_radius(2.0), 24);
+    }
 
     #[test]
     fn windows_navigate_only_inside_the_app() {

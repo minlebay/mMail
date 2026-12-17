@@ -75,7 +75,8 @@ pub fn set_enabled(enabled: bool) {
 
 /// Состояние окна, переживающее смену wl_surface.
 struct Glass {
-    corner_radius: i32,
+    /// Радиус в логических пикселях окна: CSS-радиус, умноженный на масштаб WebKit.
+    corner_radius: Cell<i32>,
     skip_taskbar: Cell<bool>,
     /// `None`, пока окно скрыто.
     current: RefCell<Option<KwinBlur>>,
@@ -99,7 +100,7 @@ impl Glass {
             self.attach(w);
             return;
         }
-        let radius = if w.is_maximized() { 0 } else { self.corner_radius };
+        let radius = if w.is_maximized() { 0 } else { self.corner_radius.get() };
         if let Some(blur) = self.current.borrow().as_ref() {
             blur.set_shape(width, height, radius);
         }
@@ -150,9 +151,26 @@ pub fn enable_popup(window: &gtk::Window, corner_radius: i32) {
     watch(window, corner_radius);
 }
 
+/// Меняет радиус скругления окна (например, при смене масштаба WebKit) и сразу
+/// пересчитывает регион размытия. Вызывать в главном потоке.
+pub fn set_corner_radius(window: &tauri::WebviewWindow, corner_radius: i32) {
+    WINDOWS.with(|windows| {
+        if let Some(glass) = windows.borrow().get(window.label()) {
+            if glass.corner_radius.replace(corner_radius) == corner_radius {
+                return;
+            }
+            if let Ok(gtk_window) = window.gtk_window() {
+                let gtk_window: gtk::Window = gtk_window.upcast();
+                let (width, height) = gtk_window.size();
+                glass.reshape(&gtk_window, width, height);
+            }
+        }
+    });
+}
+
 /// Подписка на жизненный цикл окна: заказ размытия при показе, форма при каждом ресайзе.
 fn watch(gtk_window: &gtk::Window, corner_radius: i32) -> Rc<Glass> {
-    let glass = Rc::new(Glass { corner_radius, skip_taskbar: Cell::new(false), current: RefCell::new(None) });
+    let glass = Rc::new(Glass { corner_radius: Cell::new(corner_radius), skip_taskbar: Cell::new(false), current: RefCell::new(None) });
     WATCHED.with(|watched| {
         let mut watched = watched.borrow_mut();
         watched.retain(|(_, window)| window.upgrade().is_some());
