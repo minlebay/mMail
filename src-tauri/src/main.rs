@@ -142,6 +142,8 @@ fn main() {
             smtp::send_message,
             compose::open_compose,
             compose::compose_init,
+            compose::save_draft,
+            compose::delete_draft,
             compose::pick_attachments,
             compose::clean_compose_html,
         ])

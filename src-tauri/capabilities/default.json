@@ -21,6 +21,7 @@
     "allow-mark-folder-read",
     "allow-set-message-flags",
     "allow-trash-message",
+    "allow-delete-draft",
     "allow-move-messages",
     "allow-create-folder",
     "allow-list-rules",

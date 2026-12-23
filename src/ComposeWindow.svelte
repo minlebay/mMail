@@ -8,7 +8,7 @@
   import Select from './lib/Select.svelte';
   import { applyTheme, isDark } from './lib/themes.js';
   import { formatHtml } from './lib/htmlFormat.js';
-  import { composeInit, sendMessage, pickAttachments, getAppearance, cleanComposeHtml } from './lib/api.js';
+  import { composeInit, sendMessage, pickAttachments, getAppearance, cleanComposeHtml, saveDraft, deleteDraft } from './lib/api.js';
 
   const win = getCurrentWindow();
 
@@ -49,6 +49,16 @@
   let linkUrl = $state('');
   let savedRange = null;
   let touched = $state(false);
+  let draftId = $state(null);
+  // '' — ещё не сохраняли, saving / saved / error.
+  let draftStatus = $state('');
+  let draftError = $state('');
+  let draftTimer = null;
+  let savingPromise = null;
+  let savePending = false;
+  let draftDirty = false;
+  let closing = false;
+  let sent = false;
 
   // Оформление как у главного окна, и сразу подхватываем изменения из настроек.
   function applyAppearance(a) {
@@ -74,6 +84,8 @@
         showCc = !!(cc || bcc);
         subject = data.subject;
         attachments = data.attachments ?? [];
+        draftId = data.draftId ?? null;
+        if (draftId != null) draftStatus = 'saved';
         setupBody(data);
       })
       .catch((e) => (error = String(e)));
@@ -121,6 +133,21 @@
       .join('');
 
   function setupBody(data) {
+    if (data.draftId != null) {
+      if (data.draftMode === 'text') {
+        mode = 'text';
+        text = data.body ?? '';
+        editor.innerHTML = text ? textToHtml(text) : '<div><br></div>';
+        htmlBeforeText = editor.innerHTML;
+        textBeforeHtml = text;
+        touched = false;
+        return;
+      }
+      editor.innerHTML = data.draftHtml ?? (data.body ? textToHtml(data.body) : '<div><br></div>');
+      touched = false;
+      placeCaretAtEnd();
+      return;
+    }
     if (!data.quoteHtml && !data.quoteHeader) {
       // Готовый текст (письмо открыто извне) — закрытие окна переспросит, как после правки.
       editor.innerHTML = data.body ? textToHtml(data.body) : '<div><br></div>';
@@ -146,6 +173,16 @@
     const range = document.createRange();
     range.setStart(editor, 0);
     range.collapse(true);
+    const sel = window.getSelection();
+    sel.removeAllRanges();
+    sel.addRange(range);
+  }
+
+  function placeCaretAtEnd() {
+    editor.focus();
+    const range = document.createRange();
+    range.selectNodeContents(editor);
+    range.collapse(false);
     const sel = window.getSelection();
     sel.removeAllRanges();
     sel.addRange(range);
@@ -237,12 +274,12 @@
       } else {
         document.execCommand('insertHTML', false, clean);
       }
-      touched = true;
+      markChanged();
     } catch (e) {
       if (plain) {
         editor.focus();
         document.execCommand('insertText', false, plain);
-        touched = true;
+        markChanged();
       } else {
         error = String(e);
       }
@@ -323,6 +360,7 @@
   function format(command, value = null) {
     editor.focus();
     document.execCommand(command, false, value);
+    markChanged();
   }
 
   // Последнее положение курсора/выделения в теле письма: поле адреса ссылки забирает фокус,
@@ -379,7 +417,7 @@
       sel.addRange(range);
     }
     document.execCommand('unlink');
-    touched = true;
+    markChanged();
   }
 
   function applyLink(e) {
@@ -397,24 +435,123 @@
     } else {
       document.execCommand('createLink', false, url);
     }
-    touched = true;
+    markChanged();
   }
 
   async function attach() {
     const picked = await pickAttachments();
+    if (!picked.length) return;
     attachments = [...attachments, ...picked];
+    markChanged();
   }
 
   const size = (bytes) =>
     bytes < 1024 ? `${bytes} ${$t("Б")}` : bytes < 1048576 ? `${(bytes / 1024).toFixed(0)} ${$t("КБ")}` : `${(bytes / 1048576).toFixed(1)} ${$t("МБ")}`;
   const totalSize = $derived(attachments.reduce((sum, a) => sum + a.size, 0));
 
+  function bodyHasContent() {
+    if (mode === 'text') return text.trim().length > 0;
+    if (mode === 'code') return code.trim().length > 0;
+    const html = editor?.innerHTML ?? '';
+    return (editor?.innerText ?? '').trim().length > 0 || /<(img|table|hr|video|audio)\b/i.test(html);
+  }
+
+  function hasDraftContent() {
+    return draftId != null || !!to.trim() || !!cc.trim() || !!bcc.trim() || !!subject.trim() || attachments.length > 0 || bodyHasContent();
+  }
+
+  function draftSnapshot() {
+    const body = mode === 'html' ? editor.innerText : mode === 'code' ? htmlToText(code) : text;
+    return {
+      id: draftId,
+      from: from || '',
+      to,
+      cc,
+      bcc,
+      subject,
+      body,
+      html: mode === 'text' ? null : currentHtml(),
+      mode: mode === 'text' ? 'text' : 'html',
+      inReplyTo: init?.inReplyTo ?? null,
+      references: init?.references ?? [],
+      attachments: attachments.map((a) => a.id),
+    };
+  }
+
+  function markChanged() {
+    touched = true;
+    if (!init || sent || closing) return;
+    draftDirty = true;
+    draftError = '';
+    draftStatus = 'saving';
+    clearTimeout(draftTimer);
+    draftTimer = setTimeout(() => {
+      draftTimer = null;
+      saveDraftNow();
+    }, 1000);
+  }
+
+  async function deliverDraftSave() {
+    if (sent) return;
+    if (draftId == null && !hasDraftContent()) {
+      draftStatus = '';
+      return;
+    }
+    draftStatus = 'saving';
+    draftError = '';
+    const payload = draftSnapshot();
+    draftDirty = false;
+    try {
+      const saved = await saveDraft(payload);
+      draftId = saved.id;
+      draftStatus = 'saved';
+    } catch (e) {
+      draftDirty = true;
+      draftStatus = 'error';
+      draftError = String(e);
+    }
+  }
+
+  function saveDraftNow() {
+    clearTimeout(draftTimer);
+    draftTimer = null;
+    if (sent) return Promise.resolve();
+    if (draftId == null && !hasDraftContent()) {
+      draftStatus = '';
+      return Promise.resolve();
+    }
+    if (savingPromise) {
+      savePending = true;
+      return savingPromise;
+    }
+    savingPromise = (async () => {
+      do {
+        savePending = false;
+        await deliverDraftSave();
+      } while (savePending && !sent);
+      savingPromise = null;
+    })();
+    return savingPromise;
+  }
+
+  async function flushDraftSave() {
+    clearTimeout(draftTimer);
+    draftTimer = null;
+    if (savingPromise) await savingPromise;
+    if (draftDirty && !sent) await saveDraftNow();
+    if (savingPromise) await savingPromise;
+  }
+
   async function send() {
     if (sending || !init) return;
     sending = true;
     error = '';
+    clearTimeout(draftTimer);
+    draftTimer = null;
     try {
+      await flushDraftSave();
       const html = mode === 'text' ? null : currentHtml();
+      sent = true;
       await sendMessage({
         from,
         to,
@@ -426,25 +563,54 @@
         attachments: attachments.map((a) => a.id),
         inReplyTo: init.inReplyTo,
         references: init.references,
+        draftId: draftId ?? null,
       });
+      draftId = null;
+      draftDirty = false;
       await win.close();
     } catch (e) {
+      sent = false;
       error = String(e);
     } finally {
       sending = false;
     }
   }
 
-  const dirty = () => touched || attachments.length > 0 || to.trim() !== (init?.to ?? '');
+  async function close() {
+    if (closing) return;
+    closing = true;
+    try {
+      await flushDraftSave();
+      await win.close();
+    } catch (e) {
+      closing = false;
+      error = String(e);
+    }
+  }
 
-  function close() {
-    if (dirty() && !confirmDiscard) confirmDiscard = true;
-    else win.close();
+  async function discardAndClose() {
+    if (closing) return;
+    closing = true;
+    confirmDiscard = false;
+    clearTimeout(draftTimer);
+    draftTimer = null;
+    try {
+      if (savingPromise) await savingPromise;
+      if (draftId != null) await deleteDraft(draftId);
+      draftId = null;
+      draftDirty = false;
+      await win.close();
+    } catch (e) {
+      closing = false;
+      error = String(e);
+    }
   }
 
   function onkeydown(e) {
-    if (e.key === 'Escape' && !linkOpen) close();
-    else if (e.key === 'Enter' && e.ctrlKey) {
+    if (e.key === 'Escape' && !linkOpen) {
+      if (confirmDiscard) confirmDiscard = false;
+      else close();
+    } else if (e.key === 'Enter' && e.ctrlKey) {
       e.preventDefault();
       send();
     }
@@ -460,26 +626,26 @@
     <div class="fields">
       <div class="row">
         <span>{$t("От")}</span>
-        <Select bind:value={from} label={$t("Отправитель")} options={(init?.accounts ?? []).map((a) => ({ value: a, label: a }))} />
+        <Select bind:value={from} label={$t("Отправитель")} options={(init?.accounts ?? []).map((a) => ({ value: a, label: a }))} onchange={markChanged} />
       </div>
       <label>
         <span>{$t("Кому")}</span>
-        <input bind:value={to} placeholder={$t("адрес@пример.ру, ещё@пример.ру")} spellcheck="false" />
+        <input bind:value={to} oninput={markChanged} placeholder={$t("адрес@пример.ру, ещё@пример.ру")} spellcheck="false" />
         {#if !showCc}<button class="link" onclick={() => (showCc = true)}>{$t("Копия")}</button>{/if}
       </label>
       {#if showCc}
         <label>
           <span>{$t("Копия")}</span>
-          <input bind:value={cc} spellcheck="false" />
+          <input bind:value={cc} oninput={markChanged} spellcheck="false" />
         </label>
         <label>
           <span>{$t("Скрытая")}</span>
-          <input bind:value={bcc} spellcheck="false" placeholder={$t("получатели не увидят этих адресов")} />
+          <input bind:value={bcc} oninput={markChanged} spellcheck="false" placeholder={$t("получатели не увидят этих адресов")} />
         </label>
       {/if}
       <label>
         <span>{$t("Тема")}</span>
-        <input bind:value={subject} oninput={() => (touched = true)} />
+        <input bind:value={subject} oninput={markChanged} />
       </label>
     </div>
 
@@ -521,14 +687,14 @@
       aria-multiline="true"
       tabindex="0"
       bind:this={editor}
-      oninput={() => (touched = true)}
+      oninput={markChanged}
       onpaste={onPaste}
       ondrop={onDrop}
     ></div>
     {#if mode === 'text'}
-      <textarea class="editor" bind:value={text} oninput={() => (touched = true)} placeholder={$t("Текст письма")}></textarea>
+      <textarea class="editor" bind:value={text} oninput={markChanged} placeholder={$t("Текст письма")}></textarea>
     {:else if mode === 'code'}
-      <textarea class="editor code" bind:value={code} oninput={() => (touched = true)} spellcheck="false"></textarea>
+      <textarea class="editor code" bind:value={code} oninput={markChanged} spellcheck="false"></textarea>
     {/if}
 
     {#if attachments.length}
@@ -538,23 +704,29 @@
             <Icon name="file" size={14} />
             <span class="fname">{a.name}</span>
             <span class="fsize">{size(a.size)}</span>
-            <button aria-label={$t("Убрать")} onclick={() => (attachments = attachments.filter((x) => x.id !== a.id))}>×</button>
+            <button aria-label={$t("Убрать")} onclick={() => { attachments = attachments.filter((x) => x.id !== a.id); markChanged(); }}>×</button>
           </span>
         {/each}
       </div>
     {/if}
 
     {#if error}<div class="error">{$t(error)}</div>{/if}
+    {#if draftError}<div class="error">{$t("Не удалось сохранить черновик:")} {draftError}</div>{/if}
 
     <footer>
       {#if confirmDiscard}
         <span class="muted">{$t("Удалить черновик?")}</span>
-        <button class="secondary" onclick={() => win.close()}>{$t("Удалить")}</button>
+        <button class="secondary" onclick={discardAndClose}>{$t("Удалить")}</button>
         <button class="secondary" onclick={() => (confirmDiscard = false)}>{$t("Продолжить писать")}</button>
       {:else}
         <button class="secondary" onclick={attach}>{$t("📎 Прикрепить")}</button>
+        {#if draftId != null || touched}
+          <button class="secondary" onclick={() => (confirmDiscard = true)}>{$t("Удалить черновик")}</button>
+        {/if}
         <span class="muted">
-          {#if attachments.length}{size(totalSize)} {$t("из 25 МБ ·")}{/if} {$t("Ctrl+Enter — отправить")}
+          {#if attachments.length}{size(totalSize)} {$t("из 25 МБ ·")}{/if}
+          {#if draftStatus === 'saving'}{$t("Сохраняю черновик…")} · {:else if draftStatus === 'saved'}{$t("Черновик сохранён")} · {/if}
+          {$t("Ctrl+Enter — отправить")}
         </span>
         <button class="primary" disabled={sending || !init?.accounts.length} onclick={send}>
           {sending ? $t("Отправка…") : $t("Отправить")}

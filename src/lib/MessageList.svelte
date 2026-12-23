@@ -4,12 +4,12 @@
   import { SvelteMap } from 'svelte/reactivity';
   import Icon from './Icon.svelte';
   import { showContextMenu } from './contextMenu.js';
-  import { listMessages, writeClipboard, setMessageFlags, trashMessage, markFolderRead, moveMessages } from './api.js';
+  import { listMessages, writeClipboard, setMessageFlags, trashMessage, markFolderRead, moveMessages, deleteDraft } from './api.js';
   import { startDrag } from './dragMessages.js';
   import { requestTranslation } from './translate.js';
   import { names, addrs } from './addresses.js';
 
-  let { account, folder, version, selectedId, onselect, onreply, onerror } = $props();
+  let { account, folder, version, selectedId, onselect, onreply, onopendraft = null, onerror } = $props();
   const outgoing = $derived(folder === 'sent' || folder === 'drafts');
 
   // Виртуальный список: в DOM только видимые строки, данные подгружаются страницами из ядра.
@@ -126,10 +126,11 @@
       loaded = true;
       stale.delete(p);
       pages.set(p, res.items);
-      const selected = res.items.findIndex((m) => m.id === selectedId);
+      const selected = res.items.findIndex((m) => !m.draft && m.id === selectedId);
       if (selected >= 0) selIndex = p * PAGE + selected;
       // Открытие помечает письмо прочитанным: в этом режиме выбирает только пользователь.
-      if (!scope.unreadOnly && p === 0 && selectedId == null && res.items.length) pick(0, res.items[0]);
+      // Черновик не открываем сами — окно письма не должно всплывать при заходе в папку.
+      if (!scope.unreadOnly && p === 0 && selectedId == null && res.items.length && !res.items[0].draft) pick(0, res.items[0]);
     } catch (err) {
       if (gen === generation) onerror?.(String(err));
     } finally {
@@ -139,7 +140,15 @@
 
   function pick(i, item) {
     selIndex = i;
+    if (item.draft) {
+      onopendraft?.(item.draftId);
+      return;
+    }
     onselect(item.id);
+  }
+
+  function removeDraft(item) {
+    deleteDraft(item.draftId).catch((err) => onerror?.(String(err)));
   }
 
   async function markAllRead() {
@@ -183,6 +192,17 @@
 
   function menu(event, item) {
     if (!item) return;
+    if (item.draft) {
+      showContextMenu(event, [
+        { label: 'Редактировать черновик', run: () => onopendraft?.(item.draftId) },
+        { separator: true },
+        ...(item.to.length ? [{ label: 'Копировать адреса получателей', run: () => writeClipboard(addrs(item.to)) }] : []),
+        { label: 'Копировать тему', run: () => writeClipboard(item.subject) },
+        { separator: true },
+        { label: 'Удалить черновик', danger: true, run: () => removeDraft(item) },
+      ]);
+      return;
+    }
     const filters = addressFilters(item);
     showContextMenu(event, [
       { label: 'Открыть письмо', run: () => onselect(item.id) },
@@ -214,7 +234,7 @@
 
   // Бросить можно на настоящую папку того же ящика (или «Все ящики» — тогда папка ящика письма).
   function drag(event, item) {
-    if (!item || item.unavailable) return;
+    if (!item || item.unavailable || item.draft) return;
     startDrag(event, {
       label: item.subject || item.fromName || item.fromAddr,
       canDrop: (targetAccount, targetFolder) =>
@@ -228,7 +248,8 @@
   function onkey(e) {
     if (e.key === 'Delete') {
       const item = itemAt(selIndex);
-      if (item && !item.inTrash) trashMessage(item.id).catch((err) => onerror?.(String(err)));
+      if (item?.draft) removeDraft(item);
+      else if (item && !item.inTrash) trashMessage(item.id).catch((err) => onerror?.(String(err)));
       return;
     }
     const step = e.key === 'ArrowDown' ? 1 : e.key === 'ArrowUp' ? -1 : 0;
@@ -316,8 +337,8 @@
           class="row"
           role="option"
           tabindex="-1"
-          aria-selected={item?.id === selectedId}
-          class:selected={item && item.id === selectedId}
+          aria-selected={item && !item.draft && item.id === selectedId}
+          class:selected={item && !item.draft && item.id === selectedId}
           class:unread={item?.unread}
           style:transform="translateY({i * ROW}px)"
           onclick={() => item && pick(i, item)}

@@ -2,6 +2,7 @@
 //! Письма ящиков дублируются в шифрованный кэш на диске ([`Db`]); демо-письма — нет.
 
 use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Mutex, OnceLock, RwLock};
 
@@ -144,6 +145,37 @@ pub struct Summary {
     has_attachments: bool,
     /// Заглушка: сервер не отдал заголовок.
     unavailable: bool,
+    /// Локальный черновик из шифрованного хранилища (не письмо с сервера).
+    draft: bool,
+    draft_id: Option<u32>,
+}
+
+/// Вложение черновика лежит в приватном каталоге данных приложения.
+#[derive(Clone, Deserialize, Serialize)]
+pub struct DraftAttachment {
+    pub name: String,
+    pub path: PathBuf,
+    pub size: u64,
+}
+
+/// Сохранённый черновик: всё, что нужно, чтобы открыть окно письма как было.
+#[derive(Clone)]
+pub struct SavedDraft {
+    pub id: u32,
+    pub from: String,
+    pub to: String,
+    pub cc: String,
+    pub bcc: String,
+    pub subject: String,
+    pub body: String,
+    pub html: Option<String>,
+    /// `html` или `text`: в каком режиме открыть редактор.
+    pub mode: String,
+    pub in_reply_to: Option<String>,
+    pub references: Vec<String>,
+    pub attachments: Vec<DraftAttachment>,
+    pub created_at: i64,
+    pub updated_at: i64,
 }
 
 /// Всё, что нужно, чтобы открыть письмо.
@@ -185,6 +217,7 @@ const RAW_CACHE_MAX_BYTES: usize = 32 * 1024 * 1024;
 pub struct Store {
     next_id: AtomicU32,
     entries: RwLock<Vec<Entry>>,
+    drafts: RwLock<Vec<SavedDraft>>,
     db: OnceLock<Db>,
     /// UIDVALIDITY папок ящиков: если на сервере он другой, UID в кэше устарели.
     validity: Mutex<HashMap<(String, Folder), u32>>,
@@ -197,8 +230,10 @@ impl Store {
             return Ok(());
         }
         let (messages, validity) = db.load()?;
+        let drafts = db.load_drafts()?;
         *self.validity.lock().unwrap() = validity.into_iter().map(|(a, f, v)| ((a, f), v)).collect();
         self.replace_entries(|m| m.account.is_some(), messages);
+        *self.drafts.write().unwrap() = drafts;
         let _ = self.db.set(db);
         crate::memory::trim();
         Ok(())
@@ -222,11 +257,45 @@ impl Store {
         self.replace(|_| true, messages);
     }
 
-    /// Убирает письма удалённого (или заново добавленного) ящика.
+    /// Убирает письма и черновики удалённого (или заново добавленного) ящика.
     pub fn remove_account(&self, email: &str) {
         self.entries.write().unwrap().retain(|e| e.msg.account.as_deref() != Some(email));
+        self.drafts.write().unwrap().retain(|d| !d.from.eq_ignore_ascii_case(email));
         self.validity.lock().unwrap().retain(|(account, _), _| account != email);
         self.persist(|db| db.remove_account(email));
+    }
+
+    /// Все черновики из хранилища (для окна письма и очистки при удалении ящика).
+    pub fn draft(&self, id: u32) -> Option<SavedDraft> {
+        self.drafts.read().unwrap().iter().find(|d| d.id == id).cloned()
+    }
+
+    pub fn drafts_of(&self, account: &str) -> Vec<SavedDraft> {
+        self.drafts.read().unwrap().iter().filter(|d| d.from.eq_ignore_ascii_case(account)).cloned().collect()
+    }
+
+    /// Создаёт (`id == 0`) или обновляет черновик в кэше; возвращает запись с присвоенным id.
+    pub fn put_draft(&self, mut draft: SavedDraft) -> Result<SavedDraft, String> {
+        let db = self.db.get().ok_or("хранилище ещё не открыто — черновик не сохранён")?;
+        if draft.id == 0 {
+            draft.id = db.insert_draft(&draft).map_err(|e| e.to_string())?;
+        } else if !db.update_draft(&draft).map_err(|e| e.to_string())? {
+            return Err("черновик уже удалён".into());
+        }
+        let mut drafts = self.drafts.write().unwrap();
+        if let Some(existing) = drafts.iter_mut().find(|d| d.id == draft.id) {
+            *existing = draft.clone();
+        } else {
+            drafts.push(draft.clone());
+        }
+        Ok(draft)
+    }
+
+    pub fn remove_draft(&self, id: u32) -> Result<bool, String> {
+        let db = self.db.get().ok_or("хранилище ещё не открыто")?;
+        let removed = db.delete_draft(id).map_err(|e| e.to_string())?;
+        self.drafts.write().unwrap().retain(|d| d.id != id);
+        Ok(removed)
     }
 
     /// Добавляет порцию писем, пришедшую при синхронизации; уже известные (тот же UID) пропускает.
@@ -395,40 +464,50 @@ impl Store {
     }
 
     /// Страница писем папки (`query` уже в нижнем регистре) и общее число совпадений.
+    /// В «Черновиках» к письмам сервера примешиваются локальные черновики.
     pub fn page(&self, scope: Scope, folder: &str, query: &str, filter: AddressFilter, offset: usize, limit: usize, unread_only: bool) -> Option<(usize, Vec<Summary>)> {
         let in_folder = folder_filter(folder)?;
         let entries = self.entries.read().unwrap();
+        let drafts_guard = self.drafts.read().unwrap();
+        let mut drafts: Vec<&SavedDraft> = if folder == "drafts" && !unread_only {
+            drafts_guard
+                .iter()
+                .filter(|d| scope_contains_account(scope, &d.from) && draft_matches(d, filter, query))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        drafts.sort_by(|a, b| (b.updated_at, b.id).cmp(&(a.updated_at, a.id)));
+        let mut entries_iter = entries
+            .iter()
+            .filter(|e| {
+                scope.contains(&e.msg)
+                    && in_folder(&e.msg)
+                    && filter.matches(&e.msg)
+                    && (!unread_only || e.msg.unread)
+                    && (query.is_empty() || e.haystack.contains(query))
+            })
+            .peekable();
+        let mut drafts_iter = drafts.into_iter().peekable();
         let mut total = 0;
         let mut items = Vec::with_capacity(limit);
-        let matches = |e: &&Entry| scope.contains(&e.msg) && in_folder(&e.msg) && filter.matches(&e.msg) && (!unread_only || e.msg.unread) && (query.is_empty() || e.haystack.contains(query));
-        for e in entries.iter().filter(matches) {
+        loop {
+            let take_draft = match (entries_iter.peek(), drafts_iter.peek()) {
+                (None, None) => break,
+                (Some(_), None) => false,
+                (None, Some(_)) => true,
+                (Some(e), Some(d)) => d.updated_at > e.msg.timestamp,
+            };
             if total >= offset && items.len() < limit {
-                items.push(Summary {
-                    id: e.id,
-                    in_trash: e.msg.folder == Folder::Trash,
-                    account: e.msg.account.clone(),
-                    from_addr: display_safe(&e.msg.from_addr).into_owned(),
-                    from_name: display_safe(&e.msg.from_name).into_owned(),
-                    to: e
-                        .msg
-                        .recipients
-                        .as_ref()
-                        .map(|r| {
-                            r.to.iter()
-                                .map(|a| Mailbox {
-                                    name: display_safe(&a.name).into_owned(),
-                                    addr: display_safe(&a.addr).into_owned(),
-                                })
-                                .collect()
-                        })
-                        .unwrap_or_default(),
-                    subject: display_safe(&e.msg.subject).into_owned(),
-                    date: date_label(e.msg.timestamp),
-                    unread: e.msg.unread,
-                    starred: e.msg.starred,
-                    has_attachments: e.msg.has_attachments,
-                    unavailable: e.msg.unavailable,
+                items.push(if take_draft {
+                    draft_summary(drafts_iter.next().unwrap())
+                } else {
+                    entry_summary(entries_iter.next().unwrap())
                 });
+            } else if take_draft {
+                drafts_iter.next();
+            } else {
+                entries_iter.next();
             }
             total += 1;
         }
@@ -440,9 +519,14 @@ impl Store {
         self.entries.read().unwrap().iter().filter(|e| scope.contains(&e.msg) && in_folder(&e.msg) && e.msg.unread).count()
     }
 
-    /// Ящики, письма которых есть в хранилище; `None` — демо-письма.
+    /// Ящики, письма или черновики которых есть в хранилище; `None` — демо-письма.
     pub fn accounts(&self) -> Vec<Option<String>> {
         let mut accounts: Vec<_> = self.entries.read().unwrap().iter().map(|e| e.msg.account.clone()).collect();
+        for draft in self.drafts.read().unwrap().iter() {
+            if !draft.from.is_empty() {
+                accounts.push(Some(draft.from.clone()));
+            }
+        }
         accounts.sort();
         accounts.dedup();
         accounts
@@ -689,6 +773,100 @@ fn haystack(m: &Message) -> String {
     format!("{} {} {to} {}", m.from_name, m.from_addr, m.subject).to_lowercase()
 }
 
+fn entry_summary(e: &Entry) -> Summary {
+    Summary {
+        id: e.id,
+        in_trash: e.msg.folder == Folder::Trash,
+        account: e.msg.account.clone(),
+        from_addr: display_safe(&e.msg.from_addr).into_owned(),
+        from_name: display_safe(&e.msg.from_name).into_owned(),
+        to: e
+            .msg
+            .recipients
+            .as_ref()
+            .map(|r| {
+                r.to.iter()
+                    .map(|a| Mailbox {
+                        name: display_safe(&a.name).into_owned(),
+                        addr: display_safe(&a.addr).into_owned(),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default(),
+        subject: display_safe(&e.msg.subject).into_owned(),
+        date: date_label(e.msg.timestamp),
+        unread: e.msg.unread,
+        starred: e.msg.starred,
+        has_attachments: e.msg.has_attachments,
+        unavailable: e.msg.unavailable,
+        draft: false,
+        draft_id: None,
+    }
+}
+
+/// Разбор адресов недописанного черновика: неполный адрес показываем как есть,
+/// а не теряем весь список из-за одной запятой.
+fn draft_addresses(raw: &str) -> Vec<Mailbox> {
+    raw.split([',', ';'])
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| match s.parse::<lettre::message::Mailbox>() {
+            Ok(m) => Mailbox { name: m.name.unwrap_or_default(), addr: m.email.to_string() },
+            Err(_) => Mailbox { name: String::new(), addr: s.to_string() },
+        })
+        .collect()
+}
+
+fn draft_matches(d: &SavedDraft, filter: AddressFilter, query: &str) -> bool {
+    if filter.from.is_some_and(|addr| !d.from.eq_ignore_ascii_case(addr)) {
+        return false;
+    }
+    if let Some(addr) = filter.to {
+        let mut all = draft_addresses(&d.to);
+        all.extend(draft_addresses(&d.cc));
+        if !all.iter().any(|a| a.addr.eq_ignore_ascii_case(addr)) {
+            return false;
+        }
+    }
+    query.is_empty() || draft_haystack(d).contains(query)
+}
+
+fn draft_haystack(d: &SavedDraft) -> String {
+    format!("{} {} {} {} {} {}", d.from, d.to, d.cc, d.bcc, d.subject, d.body).to_lowercase()
+}
+
+fn scope_contains_account(scope: Scope, account: &str) -> bool {
+    match scope {
+        Scope::All => true,
+        Scope::Demo => false,
+        Scope::Account(email) => account.eq_ignore_ascii_case(email),
+    }
+}
+
+fn draft_summary(d: &SavedDraft) -> Summary {
+    let to = draft_addresses(&d.to)
+        .into_iter()
+        .map(|a| Mailbox { name: display_safe(&a.name).into_owned(), addr: display_safe(&a.addr).into_owned() })
+        .collect();
+    let subject = if d.subject.trim().is_empty() { "(без темы)".to_string() } else { display_safe(&d.subject).into_owned() };
+    Summary {
+        id: d.id,
+        in_trash: false,
+        account: Some(d.from.clone()),
+        from_addr: display_safe(&d.from).into_owned(),
+        from_name: String::new(),
+        to,
+        subject,
+        date: date_label(d.updated_at),
+        unread: false,
+        starred: false,
+        has_attachments: !d.attachments.is_empty(),
+        unavailable: false,
+        draft: true,
+        draft_id: Some(d.id),
+    }
+}
+
 /// Всегда дата и время в местном часовом поясе: «17.10.2026 13:28».
 pub fn date_label(timestamp: i64) -> String {
     Local.timestamp_opt(timestamp, 0).single().map(|at| at.format("%d.%m.%Y %H:%M").to_string()).unwrap_or_default()
@@ -881,6 +1059,77 @@ mod tests {
         // Исходник живёт ровно столько же, сколько тело письма.
         again.clear_bodies(i64::MAX).unwrap();
         assert!(again.raw("me@ya.ru", Folder::Inbox, 1).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn drafts_are_listed_with_server_drafts_and_survive_restart() {
+        let dir = std::env::temp_dir().join(format!("mmail-test-drafts-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let key = [11u8; 32];
+        let store = Store::default();
+        store.attach_db(Db::open(&dir, &key).unwrap()).unwrap();
+        let mut server = message(2);
+        server.folder = Folder::Drafts;
+        server.unread = false;
+        server.timestamp = 1_700_000_100;
+        server.subject = "Серверный черновик".into();
+        let mut inbox = message(3);
+        inbox.folder = Folder::Inbox;
+        store.append(vec![server, inbox]);
+
+        let attachment = DraftAttachment { name: "a.txt".into(), path: PathBuf::from("/tmp/a.txt"), size: 1 };
+        let draft = SavedDraft {
+            id: 0,
+            from: "me@ya.ru".into(),
+            to: "Иван <ivan@example.com>, недописанный".into(),
+            cc: String::new(),
+            bcc: String::new(),
+            subject: "Локальный".into(),
+            body: "текст черновика".into(),
+            html: Some("<div>текст черновика</div>".into()),
+            mode: "html".into(),
+            in_reply_to: None,
+            references: vec!["<old@example.com>".into()],
+            attachments: vec![attachment],
+            created_at: 1_700_000_200,
+            updated_at: 1_700_000_300,
+        };
+        let saved = store.put_draft(draft).unwrap();
+        assert!(saved.id > 0);
+        let page = |folder, query, filter, unread| store.page(Scope::parse(Some("me@ya.ru")), folder, query, filter, 0, 100, unread).unwrap();
+        let (total, items) = page("drafts", "", AddressFilter::default(), false);
+        assert_eq!(total, 2);
+        assert_eq!(items[0].subject, "Локальный");
+        assert!(items[0].draft && items[0].draft_id == Some(saved.id));
+        assert_eq!(items[0].to[0].addr, "ivan@example.com");
+        assert!(items[0].has_attachments);
+        assert!(!items[1].draft);
+        assert_eq!(page("drafts", "черновика", AddressFilter::default(), false).0, 1, "поиск по телу черновика");
+        let by_to = AddressFilter { from: None, to: Some("ivan@example.com") };
+        assert_eq!(page("drafts", "", by_to, false).0, 1);
+        assert_eq!(page("drafts", "", AddressFilter::default(), true).0, 0, "черновики не бывают непрочитанными");
+        assert_eq!(page("inbox", "", AddressFilter::default(), false).0, 1, "в чужие папки черновик не попадает");
+
+        let mut updated = saved.clone();
+        updated.subject = "Обновлённый".into();
+        updated.html = None;
+        updated.mode = "text".into();
+        store.put_draft(updated).unwrap();
+        drop(store);
+
+        let again = Store::default();
+        again.attach_db(Db::open(&dir, &key).unwrap()).unwrap();
+        let restored = again.draft(saved.id).unwrap();
+        assert_eq!(restored.subject, "Обновлённый");
+        assert_eq!(restored.mode, "text");
+        assert_eq!(restored.references, vec!["<old@example.com>".to_string()]);
+        assert_eq!(restored.attachments[0].path, PathBuf::from("/tmp/a.txt"));
+        assert!(again.remove_draft(saved.id).unwrap());
+        drop(again);
+        let third = Store::default();
+        third.attach_db(Db::open(&dir, &key).unwrap()).unwrap();
+        assert!(third.draft(saved.id).is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

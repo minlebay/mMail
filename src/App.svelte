@@ -174,6 +174,7 @@
         appearance = { ...a, theme: a.theme || DEFAULT_THEME, opacity: a.opacity ?? DEFAULT_OPACITY };
         applyTheme(appearance.theme, appearance.opacity, isDark(appearance), appearance.blurEnabled ?? true);
       }),
+      listen('drafts-changed', () => version++),
       listen('message-sent', () => showToast('Письмо отправлено')),
       listen('google-changed', () => refreshGoogle()),
       // Клик по уведомлению: новое письмо (или несколько — тогда «Входящие» ящика) и день события.
@@ -215,6 +216,7 @@
   let toast = $state('');
 
   function openCompose(prefill = {}) {
+    if (prefill.draft != null) return openComposeWindow({ draft: prefill.draft });
     const current = active.account || null;
     return openComposeWindow({ kind: 'new', from: current, ...prefill });
   }
@@ -418,7 +420,7 @@
     />
     {/if}
     <Splitter value={sizes.sidebar} min={150} max={380} initial={SIZES.sidebar} onchange={(px) => resize('sidebar', px)} />
-    <MessageList onreply={replyTo} onerror={showToast} account={active.account} folder={active.folder} {version} {selectedId} onselect={(id) => (selectedId = id)} />
+    <MessageList onreply={replyTo} onopendraft={(draft) => openCompose({ draft })} onerror={showToast} account={active.account} folder={active.folder} {version} {selectedId} onselect={(id) => (selectedId = id)} />
     <Splitter value={sizes.list} min={220} max={640} initial={SIZES.list} onchange={(px) => resize('list', px)} />
     <Reader
       id={selectedId}

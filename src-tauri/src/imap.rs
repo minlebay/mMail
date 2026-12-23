@@ -1323,7 +1323,8 @@ pub async fn remove_account(app: AppHandle, email: String) -> std::result::Resul
     accounts::remove(&email).await.map_err(|e| e.to_string())?;
     let imap = app.state::<Imap>();
     imap.unregister(&email);
-    app.state::<Store>().remove_account(&email);
+    crate::compose::remove_account_drafts(&app, &email);
+    let _ = app.emit("drafts-changed", ());
     let _ = app.emit("mailbox-changed", ());
     let _ = app.emit("sync-status", imap.summary());
     Ok(())

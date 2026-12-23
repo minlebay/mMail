@@ -81,6 +81,10 @@ export const openCompose = (prefill) => invoke('open_compose', { prefill });
 
 export const composeInit = () => invoke('compose_init');
 
+// Черновики: автосохранение из окна письма и удаление из списка/окна.
+export const saveDraft = (draft) => invoke('save_draft', { draft });
+export const deleteDraft = (id) => invoke('delete_draft', { id });
+
 // Файлы выбираются в системном диалоге ядра; сюда приходят только id, имя и размер.
 export const pickAttachments = () => invoke('pick_attachments');
 export const cleanComposeHtml = (html) => invoke('clean_compose_html', { html });

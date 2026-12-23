@@ -11,9 +11,9 @@ use rusqlite::{params, Connection, OptionalExtension};
 use zeroize::Zeroizing;
 
 use crate::imap::Result;
-use crate::store::{Auth, Folder, Message, Opened, Recipients};
+use crate::store::{Auth, DraftAttachment, Folder, Message, Opened, Recipients, SavedDraft};
 
-const SCHEMA_VERSION: i32 = 5;
+const SCHEMA_VERSION: i32 = 6;
 
 pub struct Db(Mutex<Connection>);
 
@@ -103,6 +103,91 @@ impl Db {
             .query_map([], |r| Ok((r.get(0)?, folder_from(r.get(1)?), r.get(2)?)))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok((messages, validity))
+    }
+
+    /// Черновики из шифрованного кэша. Тела храним только здесь: их немного,
+    /// а нужны они целиком при открытии окна письма.
+    pub fn load_drafts(&self) -> Result<Vec<SavedDraft>> {
+        let conn = self.0.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT id, from_addr, to_addr, cc, bcc, subject, body, html, mode, in_reply_to, refs, attachments, created_at, updated_at
+             FROM drafts ORDER BY updated_at DESC, id DESC",
+        )?;
+        let drafts = stmt
+            .query_map([], |r| {
+                let id: i64 = r.get(0)?;
+                Ok(SavedDraft {
+                    id: u32::try_from(id).map_err(|_| rusqlite::Error::InvalidQuery)?,
+                    from: r.get(1)?,
+                    to: r.get(2)?,
+                    cc: r.get(3)?,
+                    bcc: r.get(4)?,
+                    subject: r.get(5)?,
+                    body: r.get(6)?,
+                    html: r.get(7)?,
+                    mode: r.get(8)?,
+                    in_reply_to: r.get(9)?,
+                    references: serde_json::from_str(&r.get::<_, String>(10)?).unwrap_or_default(),
+                    attachments: serde_json::from_str::<Vec<DraftAttachment>>(&r.get::<_, String>(11)?).unwrap_or_default(),
+                    created_at: r.get(12)?,
+                    updated_at: r.get(13)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(drafts)
+    }
+
+    pub fn insert_draft(&self, d: &SavedDraft) -> Result<u32> {
+        let conn = self.0.lock().unwrap();
+        conn.execute(
+            "INSERT INTO drafts (from_addr, to_addr, cc, bcc, subject, body, html, mode, in_reply_to, refs, attachments, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+            params![
+                d.from,
+                d.to,
+                d.cc,
+                d.bcc,
+                d.subject,
+                d.body,
+                d.html,
+                d.mode,
+                d.in_reply_to,
+                serde_json::to_string(&d.references)?,
+                serde_json::to_string(&d.attachments)?,
+                d.created_at,
+                d.updated_at,
+            ],
+        )?;
+        Ok(conn.last_insert_rowid() as u32)
+    }
+
+    pub fn update_draft(&self, d: &SavedDraft) -> Result<bool> {
+        let changed = self.0.lock().unwrap().execute(
+            "UPDATE drafts SET from_addr = ?2, to_addr = ?3, cc = ?4, bcc = ?5, subject = ?6, body = ?7,
+                html = ?8, mode = ?9, in_reply_to = ?10, refs = ?11, attachments = ?12, updated_at = ?13
+             WHERE id = ?1",
+            params![
+                d.id,
+                d.from,
+                d.to,
+                d.cc,
+                d.bcc,
+                d.subject,
+                d.body,
+                d.html,
+                d.mode,
+                d.in_reply_to,
+                serde_json::to_string(&d.references)?,
+                serde_json::to_string(&d.attachments)?,
+                d.updated_at,
+            ],
+        )?;
+        Ok(changed > 0)
+    }
+
+    pub fn delete_draft(&self, id: u32) -> Result<bool> {
+        let changed = self.0.lock().unwrap().execute("DELETE FROM drafts WHERE id = ?1", [id])?;
+        Ok(changed > 0)
     }
 
     /// Новые письма; уже известные (тот же ящик, папка и UID) не трогаем — у них может быть загружено тело.
@@ -305,6 +390,7 @@ impl Db {
         let conn = self.0.lock().unwrap();
         conn.execute("DELETE FROM messages WHERE account = ?1", [account])?;
         conn.execute("DELETE FROM folders WHERE account = ?1", [account])?;
+        conn.execute("DELETE FROM drafts WHERE lower(from_addr) = lower(?1)", [account])?;
         Ok(())
     }
 
@@ -371,6 +457,31 @@ fn migrate(conn: &Connection) -> Result<()> {
              PRAGMA user_version = 5;
              COMMIT;",
         )?;
+        version = 5;
+    }
+    if version == 5 {
+        // v6: черновики с полями письма, разметкой и вложениями, сохранёнными в приватном каталоге.
+        conn.execute_batch(
+            "BEGIN;
+             CREATE TABLE drafts (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                from_addr TEXT NOT NULL,
+                to_addr TEXT NOT NULL,
+                cc TEXT NOT NULL,
+                bcc TEXT NOT NULL,
+                subject TEXT NOT NULL,
+                body TEXT NOT NULL,
+                html TEXT,
+                mode TEXT NOT NULL,
+                in_reply_to TEXT,
+                refs TEXT NOT NULL,
+                attachments TEXT NOT NULL,
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL
+             );
+             PRAGMA user_version = 6;
+             COMMIT;",
+        )?;
     }
     Ok(())
 }
@@ -404,7 +515,23 @@ fn create_schema(conn: &Connection) -> Result<()> {
             uidvalidity INTEGER NOT NULL,
             PRIMARY KEY (account, folder)
         ) WITHOUT ROWID;
-        PRAGMA user_version = 5;",
+        CREATE TABLE drafts (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            from_addr TEXT NOT NULL,
+            to_addr TEXT NOT NULL,
+            cc TEXT NOT NULL,
+            bcc TEXT NOT NULL,
+            subject TEXT NOT NULL,
+            body TEXT NOT NULL,
+            html TEXT,
+            mode TEXT NOT NULL,
+            in_reply_to TEXT,
+            refs TEXT NOT NULL,
+            attachments TEXT NOT NULL,
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL
+        );
+        PRAGMA user_version = 6;",
     )?;
     Ok(())
 }
@@ -612,6 +739,8 @@ mod tests {
         assert_eq!(validity, vec![("me@ya.ru".to_string(), Folder::Trash, 99)]);
         db.insert(&[&Message { folder: Folder::other("Работа"), ..message(8) }]).unwrap();
         assert!(db.load().unwrap().0.iter().any(|(m, _)| m.folder == Folder::other("Работа") && m.recipients == message(8).recipients));
+        // Миграция с версии 1 сразу создаёт и таблицу черновиков.
+        assert!(db.load_drafts().unwrap().is_empty());
         let _ = fs::remove_dir_all(&dir);
     }
 

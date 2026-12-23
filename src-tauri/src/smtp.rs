@@ -15,7 +15,7 @@ use crate::accounts::{self, Account};
 use crate::compose::{ComposeState, MAX_ATTACHMENTS_BYTES};
 use crate::imap::Imap;
 use crate::sanitize;
-use crate::store::Folder;
+use crate::store::{Folder, Store};
 
 /// Не даём случайно отправить гигантское письмо или разослать по огромному списку.
 const MAX_RECIPIENTS: usize = 50;
@@ -42,6 +42,9 @@ pub struct Draft {
     in_reply_to: Option<String>,
     #[serde(default)]
     references: Vec<String>,
+    /// Локальный черновик, который после успешной отправки нужно удалить.
+    #[serde(default)]
+    draft_id: Option<u32>,
 }
 
 pub struct File {
@@ -162,6 +165,7 @@ async fn load_files(
 pub async fn send_message(
     app: AppHandle,
     window: WebviewWindow,
+    store: State<'_, Store>,
     imap: State<'_, Imap>,
     compose: State<'_, ComposeState>,
     draft: Draft,
@@ -187,6 +191,12 @@ pub async fn send_message(
             eprintln!("mMail: письмо отправлено, но копия в «Отправленные» не сохранена: {e}");
         }
     }
+    if let Some(id) = draft.draft_id {
+        if let Err(e) = crate::compose::discard_draft(&app, &store, id) {
+            eprintln!("mMail: письмо отправлено, но черновик не удалён: {e}");
+        }
+    }
+    let _ = app.emit("drafts-changed", ());
     let _ = app.emit_to("main", "message-sent", ());
     Ok(())
 }
@@ -207,6 +217,7 @@ mod tests {
             attachments: Vec::new(),
             in_reply_to: None,
             references: Vec::new(),
+            draft_id: None,
         }
     }
 

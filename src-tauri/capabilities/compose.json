@@ -10,6 +10,8 @@
     "allow-window-pins",
     "allow-context-menu-items",
     "allow-compose-init",
+    "allow-save-draft",
+    "allow-delete-draft",
     "allow-send-message",
     "allow-pick-attachments",
     "allow-clean-compose-html",

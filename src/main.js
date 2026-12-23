@@ -1,6 +1,7 @@
 import { getAppearance } from './lib/api.js';
 import { setLanguage } from './lib/i18n.js';
 import { installContextMenu } from './lib/contextMenu.js';
+import { installEditHistory } from './lib/editHistory.js';
 import { listen } from '@tauri-apps/api/event';
 import { mount } from 'svelte';
 import { getCurrentWindow } from '@tauri-apps/api/window';
@@ -25,4 +26,5 @@ try {
   console.error('Could not load interface language:', error);
 }
 installContextMenu();
+installEditHistory();
 mount(Root, { target: document.getElementById('app') });

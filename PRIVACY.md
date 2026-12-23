@@ -13,7 +13,8 @@ mMail — настольный почтовый клиент с календар
 в mMail («Отключить») или в настройках аккаунта Google.
 
 **Почта.** Письма загружаются с почтовых серверов пользователя (IMAP) и хранятся на его компьютере
-в зашифрованном виде; пароли — только в KWallet.
+в зашифрованном виде; пароли — только в KWallet. Локальные черновики хранятся в том же шифрованном
+хранилище, а копии их вложений — в приватном каталоге данных приложения (права только у владельца).
 
 **Внешние картинки.** Пока пользователь не нажал «Показать» (и пока адрес не добавлен в доверенные
 с подтверждённой проверкой DMARC), картинки из писем не загружаются. После показа mMail скачивает их
@@ -60,7 +61,8 @@ system password store (KWallet). Access can be revoked in mMail ("Disconnect") o
 Account settings.
 
 **Mail.** Messages are downloaded from the user's mail servers (IMAP) and stored encrypted on the
-user's computer; passwords are kept only in KWallet.
+user's computer; passwords are kept only in KWallet. Local drafts live in the same encrypted store,
+and copies of their attachments are kept in the app's private data directory (owner-only access).
 
 **External images.** Until the user clicks "Show" (and unless the sender is trusted with a verified
 DMARC result), images in messages are not loaded. After that, mMail downloads them directly from the

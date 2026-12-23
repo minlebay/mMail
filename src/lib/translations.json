@@ -1522,5 +1522,25 @@
   "Выберите папку": {
     "en": "Choose a folder",
     "sr": "Izaberi fasciklu"
+  },
+  "Сохраняю черновик…": {
+    "en": "Saving draft…",
+    "sr": "Čuvam nacrt…"
+  },
+  "Черновик сохранён": {
+    "en": "Draft saved",
+    "sr": "Nacrt sačuvan"
+  },
+  "Не удалось сохранить черновик:": {
+    "en": "Could not save draft:",
+    "sr": "Nije moglo da se sačuva nacrt:"
+  },
+  "Удалить черновик": {
+    "en": "Delete draft",
+    "sr": "Obriši nacrt"
+  },
+  "Редактировать черновик": {
+    "en": "Edit draft",
+    "sr": "Uredi nacrt"
   }
 }
