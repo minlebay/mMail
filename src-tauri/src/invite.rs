@@ -322,18 +322,18 @@ fn times(
         .or_else(|| {
             duration
                 .and_then(|p| parse_duration(&p.value))
-                .map(|d| start + d)
+                .and_then(|d| start.checked_add_signed(d))
         })
-        .unwrap_or_else(|| start + Duration::hours(1));
-    let end = if end <= start {
-        start + Duration::hours(1)
-    } else {
-        end
+        .filter(|end| *end > start);
+    let end = match end {
+        Some(end) => end,
+        None => start.checked_add_signed(Duration::hours(1))?,
     };
     Some((false, start.to_rfc3339(), end.to_rfc3339()))
 }
 
-/// Длительность RFC 5545: `PT1H`, `PT30M`, `P1D`, `P1W`.
+/// Длительность RFC 5545: `PT1H`, `PT30M`, `P1D`, `P1W`. Значение из чужого письма может быть
+/// любым, поэтому вся арифметика проверяемая: переполнение — `None`, а не паника.
 fn parse_duration(value: &str) -> Option<Duration> {
     let value = value.trim();
     let mut chars = value.strip_prefix('P')?.chars().peekable();
@@ -348,11 +348,11 @@ fn parse_duration(value: &str) -> Option<Duration> {
             'T' => in_time = true,
             '0'..='9' => number.push(c),
             'W' => {
-                days += number.parse::<i64>().ok()? * 7;
+                days = days.checked_add(number.parse::<i64>().ok()?.checked_mul(7)?)?;
                 number.clear();
             }
             'D' => {
-                days += number.parse::<i64>().ok()?;
+                days = days.checked_add(number.parse().ok()?)?;
                 number.clear();
             }
             'H' if in_time => {
@@ -370,12 +370,10 @@ fn parse_duration(value: &str) -> Option<Duration> {
             _ => return None,
         }
     }
-    Some(
-        Duration::days(days)
-            + Duration::hours(hours)
-            + Duration::minutes(minutes)
-            + Duration::seconds(seconds),
-    )
+    Duration::try_days(days)?
+        .checked_add(&Duration::try_hours(hours)?)?
+        .checked_add(&Duration::try_minutes(minutes)?)?
+        .checked_add(&Duration::try_seconds(seconds)?)
 }
 
 #[cfg(test)]
@@ -547,5 +545,37 @@ mod tests {
 
         let giant = format!("BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nSUMMARY:{}\r\nDTSTART:20261110T100000Z\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n", "x".repeat(MAX_TITLE + 100));
         assert_eq!(parse(&giant).unwrap().title.chars().count(), MAX_TITLE);
+    }
+
+    /// Длительность приходит из чужого письма: переполнение не должно ронять программу
+    /// (в сборке `panic = "abort"`), событие показываем с длительностью по умолчанию.
+    #[test]
+    fn huge_durations_do_not_panic() {
+        let event = |start: &str, duration: &str| {
+            parse(&format!(
+                "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nSUMMARY:x\r\n{start}\r\nDURATION:{duration}\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+            ))
+        };
+        let max = i64::MAX;
+        for duration in [
+            "P999999999999999D".to_string(),
+            "P106751991167D".into(),
+            format!("P{max}W"),
+            format!("P{max}DT1H"),
+            format!("P{max}D{max}D"),
+            format!("PT{max}H"),
+            format!("PT{max}M"),
+            format!("PT{max}S"),
+            "P106751991167DT9999999H".into(),
+        ] {
+            let timed = event("DTSTART:20261224T100000Z", &duration).unwrap();
+            let time = |s: &str| DateTime::parse_from_rfc3339(s).unwrap();
+            assert_eq!(time(&timed.end) - time(&timed.start), Duration::hours(1), "{duration}");
+            let all_day = event("DTSTART;VALUE=DATE:20261224", &duration).unwrap();
+            assert_eq!(all_day.end, "2026-12-25", "{duration}");
+        }
+        let normal = event("DTSTART:20261224T100000Z", "P1W2DT3H4M5S").unwrap();
+        let time = |s: &str| DateTime::parse_from_rfc3339(s).unwrap();
+        assert_eq!(time(&normal.end) - time(&normal.start), Duration::seconds(9 * 86_400 + 3 * 3600 + 4 * 60 + 5));
     }
 }

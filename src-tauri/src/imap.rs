@@ -1311,7 +1311,7 @@ pub async fn add_account(app: AppHandle, email: String, password: String) -> std
         set_status(&app, STORE_STATUS, "error", format!("не открылось, письма не сохраняются: {e}"));
     }
     let email = account.email.clone();
-    app.state::<Store>().remove_account(&email);
+    app.state::<Store>().forget_mail(&email);
     tauri::async_runtime::spawn(sync_account(app.clone(), account));
     Ok(email)
 }
