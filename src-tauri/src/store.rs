@@ -257,11 +257,22 @@ impl Store {
         self.replace(|_| true, messages);
     }
 
-    /// Убирает письма и черновики удалённого (или заново добавленного) ящика.
-    pub fn remove_account(&self, email: &str) {
+    /// Убирает письма заново добавленного ящика: их загрузит синхронизация. Черновики
+    /// остаются — на сервере их нет.
+    pub fn forget_mail(&self, email: &str) {
+        self.drop_mail(email);
+        self.persist(|db| db.forget_mail(email));
+    }
+
+    fn drop_mail(&self, email: &str) {
         self.entries.write().unwrap().retain(|e| e.msg.account.as_deref() != Some(email));
-        self.drafts.write().unwrap().retain(|d| !d.from.eq_ignore_ascii_case(email));
         self.validity.lock().unwrap().retain(|(account, _), _| account != email);
+    }
+
+    /// Убирает письма и черновики удалённого ящика.
+    pub fn remove_account(&self, email: &str) {
+        self.drop_mail(email);
+        self.drafts.write().unwrap().retain(|d| !d.from.eq_ignore_ascii_case(email));
         self.persist(|db| db.remove_account(email));
     }
 
@@ -896,6 +907,52 @@ mod tests {
             unavailable: false,
             recipients: None,
         }
+    }
+
+    /// Повторное добавление ящика (сменили пароль) обновляет письма, но не трогает черновики:
+    /// на сервере их нет. Они уходят только вместе с ящиком.
+    #[test]
+    fn readding_an_account_keeps_its_drafts() {
+        let dir = std::env::temp_dir().join(format!("mmail-test-readd-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let open = || {
+            let store = Store::default();
+            store.attach_db(Db::open(&dir, &[7u8; 32]).unwrap()).unwrap();
+            store
+        };
+        let store = open();
+        store.append(vec![message(1)]);
+        store
+            .put_draft(SavedDraft {
+                id: 0,
+                from: "Me@ya.ru".into(),
+                to: String::new(),
+                cc: String::new(),
+                bcc: String::new(),
+                subject: "черновик".into(),
+                body: String::new(),
+                html: None,
+                mode: "text".into(),
+                in_reply_to: None,
+                references: Vec::new(),
+                attachments: Vec::new(),
+                created_at: 1,
+                updated_at: 1,
+            })
+            .unwrap();
+        let mail = |s: &Store| s.entries.read().unwrap().len();
+
+        store.forget_mail("me@ya.ru");
+        assert_eq!((mail(&store), store.drafts_of("me@ya.ru").len()), (0, 1));
+        drop(store);
+        let store = open();
+        assert_eq!((mail(&store), store.drafts_of("me@ya.ru").len()), (0, 1), "и после перезапуска");
+
+        store.remove_account("me@ya.ru");
+        assert!(store.drafts_of("me@ya.ru").is_empty());
+        drop(store);
+        assert!(open().drafts_of("me@ya.ru").is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

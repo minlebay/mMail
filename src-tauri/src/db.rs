@@ -1,10 +1,11 @@
 //! Кэш писем на диске: SQLCipher (AES-256, шифруется весь файл, включая журнал WAL).
 //! Ключ — 32 случайных байта в KWallet; без него файл не прочитать. Сервер остаётся
-//! источником правды: потерянный ключ означает лишь, что кэш соберётся заново.
+//! источником правды для писем, но черновики есть только здесь, поэтому нечитаемую базу
+//! не удаляем, а откладываем в сторону.
 
 use std::fs;
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-use std::path::Path;
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use rusqlite::{params, Connection, OptionalExtension};
@@ -18,18 +19,18 @@ const SCHEMA_VERSION: i32 = 6;
 pub struct Db(Mutex<Connection>);
 
 impl Db {
-    /// Открывает (или создаёт) базу. Если файл зашифрован другим ключом — он бесполезен, создаём заново.
+    /// Открывает (или создаёт) базу. Файл, зашифрованный другим ключом или повреждённый,
+    /// откладывается ([`set_aside`]), и создаётся новый. Любая другая ошибка (диск полон, база
+    /// занята, не прошла миграция) может быть временной: возвращаем её, ничего не трогая.
     pub fn open(dir: &Path, key: &[u8; 32]) -> Result<Self> {
         fs::create_dir_all(dir)?;
         fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
         let path = dir.join("mail.db");
         let conn = match Self::connect(&path, key) {
             Ok(conn) => conn,
-            Err(e) if path.exists() => {
-                eprintln!("mMail: кэш не открывается этим ключом ({e}) — создаю заново");
-                for suffix in ["", "-wal", "-shm"] {
-                    let _ = fs::remove_file(format!("{}{suffix}", path.display()));
-                }
+            Err(e) if is_unreadable(e.as_ref()) => {
+                let kept = set_aside(dir)?;
+                eprintln!("mMail: кэш не читается этим ключом ({e}) — создаю заново, прежний отложен в {}", kept.display());
                 Self::connect(&path, key)?
             }
             Err(e) => return Err(e),
@@ -386,10 +387,17 @@ impl Db {
         Ok(())
     }
 
-    pub fn remove_account(&self, account: &str) -> Result<()> {
+    /// Письма и папки ящика; черновики остаются.
+    pub fn forget_mail(&self, account: &str) -> Result<()> {
         let conn = self.0.lock().unwrap();
         conn.execute("DELETE FROM messages WHERE account = ?1", [account])?;
         conn.execute("DELETE FROM folders WHERE account = ?1", [account])?;
+        Ok(())
+    }
+
+    pub fn remove_account(&self, account: &str) -> Result<()> {
+        self.forget_mail(account)?;
+        let conn = self.0.lock().unwrap();
         conn.execute("DELETE FROM drafts WHERE lower(from_addr) = lower(?1)", [account])?;
         Ok(())
     }
@@ -406,6 +414,38 @@ impl Db {
         .optional()
         .unwrap()
     }
+}
+
+/// SQLite прочитал файл, но это не база для нашего ключа: ключ другой или файл повреждён.
+fn is_unreadable(e: &(dyn std::error::Error + 'static)) -> bool {
+    use rusqlite::ErrorCode::{DatabaseCorrupt, NotADatabase};
+    matches!(
+        e.downcast_ref::<rusqlite::Error>().and_then(rusqlite::Error::sqlite_error_code),
+        Some(NotADatabase | DatabaseCorrupt)
+    )
+}
+
+/// Переносит базу с журналами и вложения черновиков в новый каталог `unreadable-<время>`.
+/// Вложения — вместе с базой: они лежат по номеру черновика, а в новой базе номера пойдут с 1.
+fn set_aside(dir: &Path) -> Result<PathBuf> {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs();
+    let mut attempt = 0;
+    let backup = loop {
+        let candidate = dir.join(format!("unreadable-{}", now + attempt));
+        match fs::DirBuilder::new().mode(0o700).create(&candidate) {
+            Ok(()) => break candidate,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && attempt < 100 => attempt += 1,
+            Err(e) => return Err(e.into()),
+        }
+    };
+    // Сама база — последней: пока она на месте, прерванный перенос повторится при следующем запуске.
+    for name in ["drafts", "mail.db-wal", "mail.db-shm", "mail.db"] {
+        match fs::rename(dir.join(name), backup.join(name)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+            _ => {}
+        }
+    }
+    Ok(backup)
 }
 
 fn migrate(conn: &Connection) -> Result<()> {
@@ -488,7 +528,8 @@ fn migrate(conn: &Connection) -> Result<()> {
 
 fn create_schema(conn: &Connection) -> Result<()> {
     conn.execute_batch(
-        "CREATE TABLE messages (
+        "BEGIN;
+        CREATE TABLE messages (
             account TEXT NOT NULL,
             folder TEXT NOT NULL,
             uid INTEGER NOT NULL,
@@ -531,7 +572,8 @@ fn create_schema(conn: &Connection) -> Result<()> {
             created_at INTEGER NOT NULL,
             updated_at INTEGER NOT NULL
         );
-        PRAGMA user_version = 6;",
+        PRAGMA user_version = 6;
+        COMMIT;",
     )?;
     Ok(())
 }
@@ -744,13 +786,101 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    fn draft() -> SavedDraft {
+        SavedDraft {
+            id: 0,
+            from: "me@ya.ru".into(),
+            to: String::new(),
+            cc: String::new(),
+            bcc: String::new(),
+            subject: "Важный черновик".into(),
+            body: "текст".into(),
+            html: None,
+            mode: "text".into(),
+            in_reply_to: None,
+            references: Vec::new(),
+            attachments: Vec::new(),
+            created_at: 1,
+            updated_at: 1,
+        }
+    }
+
+    fn backups(dir: &Path) -> Vec<std::path::PathBuf> {
+        let is_backup = |p: &std::path::PathBuf| p.file_name().unwrap().to_string_lossy().starts_with("unreadable-");
+        fs::read_dir(dir).unwrap().map(|e| e.unwrap().path()).filter(is_backup).collect()
+    }
+
+    /// Непрочитанную базу откладываем целиком: с прежним ключом из неё достаются и черновики,
+    /// ещё не перенесённые из журнала, и их вложения.
     #[test]
-    fn wrong_key_starts_a_fresh_cache() {
+    fn wrong_key_starts_a_fresh_cache_and_keeps_the_old_one() {
         let dir = temp_dir("wrongkey");
-        Db::open(&dir, &[1u8; 32]).unwrap().insert(&[&message(1)]).unwrap();
+        let live = temp_dir("wrongkey-live");
+        let old = Db::open(&live, &[1u8; 32]).unwrap();
+        old.insert(&[&message(1)]).unwrap();
+        old.insert_draft(&draft()).unwrap();
+        // Копия при открытой базе — как после аварийного завершения: данные ещё в журнале.
+        fs::create_dir_all(dir.join("drafts/1")).unwrap();
+        fs::write(dir.join("drafts/1/1-a.txt"), b"attachment").unwrap();
+        for file in ["mail.db", "mail.db-wal"] {
+            fs::copy(live.join(file), dir.join(file)).unwrap();
+        }
+        drop(old);
+
         let db = Db::open(&dir, &[2u8; 32]).unwrap();
-        assert!(db.load().unwrap().0.is_empty());
+        assert!(db.load().unwrap().0.is_empty() && db.load_drafts().unwrap().is_empty());
+        assert!(!dir.join("drafts/1").exists(), "новый черновик №1 не получит чужие вложения");
+        drop(db);
+
+        let kept = backups(&dir);
+        assert_eq!(kept.len(), 1);
+        assert_eq!(fs::metadata(&kept[0]).unwrap().permissions().mode() & 0o777, 0o700);
+        assert_eq!(fs::read(kept[0].join("drafts/1/1-a.txt")).unwrap(), b"attachment");
+        let restored = Db::open(&kept[0], &[1u8; 32]).unwrap();
+        assert_eq!(restored.load().unwrap().0.len(), 1);
+        assert_eq!(restored.load_drafts().unwrap().len(), 1);
+        drop(restored);
+
+        // Ключ сменился ещё раз — прежняя копия не затирается.
+        drop(Db::open(&dir, &[3u8; 32]).unwrap());
+        assert_eq!(backups(&dir).len(), 2);
+        for dir in [dir, live] {
+            let _ = fs::remove_dir_all(&dir);
+        }
+    }
+
+    /// Ключ верный, но открыть не вышло (диск полон, миграция не прошла): это не повод
+    /// трогать базу — в ней черновики, которых нет на сервере.
+    #[test]
+    fn failure_with_the_right_key_leaves_the_database_alone() {
+        let dir = temp_dir("open-error");
+        let key = [7u8; 32];
+        let db = Db::open(&dir, &key).unwrap();
+        db.insert_draft(&draft()).unwrap();
+        // Миграция с версии 4 споткнётся: колонка raw уже есть.
+        db.0.lock().unwrap().execute_batch("PRAGMA user_version = 4;").unwrap();
+        drop(db);
+
+        assert!(Db::open(&dir, &key).is_err());
+        assert!(backups(&dir).is_empty());
+        let conn = Connection::open(dir.join("mail.db")).unwrap();
+        let hex: String = key.iter().map(|b| format!("{b:02x}")).collect();
+        conn.execute_batch(&format!("PRAGMA key = \"x'{hex}'\"; PRAGMA user_version = 6;")).unwrap();
+        drop(conn);
+        assert_eq!(Db::open(&dir, &key).unwrap().load_drafts().unwrap().len(), 1, "черновик потерян");
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Прерванное создание схемы не оставляет половину таблиц: иначе следующее открытие
+    /// споткнулось бы о них навсегда.
+    #[test]
+    fn schema_is_created_atomically() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("CREATE TABLE drafts (id INTEGER);").unwrap();
+        assert!(create_schema(&conn).is_err());
+        drop(conn.execute_batch("ROLLBACK;"));
+        let tables: i64 = conn.query_row("SELECT count(*) FROM sqlite_master WHERE name = 'messages'", [], |r| r.get(0)).unwrap();
+        assert_eq!(tables, 0);
     }
 
     #[test]
